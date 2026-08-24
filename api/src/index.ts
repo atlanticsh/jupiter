@@ -5,9 +5,7 @@ import { RoomDurableObject } from "./durable/room";
 
 export { RoomDurableObject };
 
-const app = new Hono<{ Bindings: Bindings }>();
-
-app.basePath("/api/v1")
+const app = new Hono<{ Bindings: Bindings }>().basePath("/api/v1");
 
 app.get("/health", (c) => c.json({ status: "ok" }));
 
