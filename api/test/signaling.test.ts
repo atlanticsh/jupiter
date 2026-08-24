@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
  */
 
 const worker = exports.default
+const API_BASE = 'http://example.com/api/v1'
 
 type ServerMessage = Record<string, unknown> & { type: string }
 
@@ -23,7 +24,7 @@ class SignalingClient {
   }> = []
 
   async connect(roomId: string): Promise<void> {
-    const res = await worker.fetch(`http://example.com/rooms/${roomId}/socket`, {
+    const res = await worker.fetch(`${API_BASE}/rooms/${roomId}/socket`, {
       headers: { Upgrade: 'websocket' },
     })
     if (res.status !== 101 || !res.webSocket) {
@@ -74,14 +75,14 @@ class SignalingClient {
 }
 
 async function createRoom(): Promise<string> {
-  const res = await worker.fetch('http://example.com/rooms', { method: 'POST' })
+  const res = await worker.fetch(`${API_BASE}/rooms`, { method: 'POST' })
   expect(res.status).toBe(201)
   const { roomId } = (await res.json()) as { roomId: string }
   return roomId
 }
 
 async function roomStatus(roomId: string): Promise<{ status: string; peerCount: number }> {
-  const res = await worker.fetch(`http://example.com/rooms/${roomId}`)
+  const res = await worker.fetch(`${API_BASE}/rooms/${roomId}`)
   return (await res.json()) as { status: string; peerCount: number }
 }
 

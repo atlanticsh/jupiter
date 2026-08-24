@@ -2,7 +2,7 @@
 // payloads through the server, then disconnect cleanly.
 //
 // Run: node scripts/e2e-m0.mjs
-const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const BASE = (process.env.BASE_URL ?? "http://127.0.0.1:8787/api/v1").replace(/\/$/, "");
 
 function assert(cond, label) {
   if (!cond) {

@@ -14,22 +14,23 @@ async function json(res: Response): Promise<Json> {
  */
 
 const worker = exports.default
+const API_BASE = 'http://example.com/api/v1'
 
 async function createRoom(): Promise<{ roomId: string; joinUrl: string }> {
-  const res = await worker.fetch('http://example.com/rooms', { method: 'POST' })
+  const res = await worker.fetch(`${API_BASE}/rooms`, { method: 'POST' })
   expect(res.status).toBe(201)
   return (await res.json()) as { roomId: string; joinUrl: string }
 }
 
-describe('GET /health', () => {
+describe('GET /api/v1/health', () => {
   it('returns ok', async () => {
-    const res = await worker.fetch('http://example.com/health')
+    const res = await worker.fetch(`${API_BASE}/health`)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ status: 'ok' })
   })
 })
 
-describe('POST /rooms', () => {
+describe('POST /api/v1/rooms', () => {
   it('creates a room with a shareable random ID and join URL', async () => {
     const room = await createRoom()
     expect(room.roomId).toMatch(/^[A-Z2-9]{8}$/)
@@ -43,14 +44,14 @@ describe('POST /rooms', () => {
   })
 })
 
-describe('GET /rooms/:roomId', () => {
+describe('GET /api/v1/rooms/:roomId', () => {
   let roomId: string
   beforeEach(async () => {
     ;({ roomId } = await createRoom())
   })
 
   it('reports an empty active room without leaking internal state', async () => {
-    const res = await worker.fetch(`http://example.com/rooms/${roomId}`)
+    const res = await worker.fetch(`${API_BASE}/rooms/${roomId}`)
     expect(res.status).toBe(200)
     const body = await json(res)
     expect(body).toEqual({
@@ -64,14 +65,14 @@ describe('GET /rooms/:roomId', () => {
   })
 
   it('accepts lowercase room IDs (case-insensitive)', async () => {
-    const res = await worker.fetch(`http://example.com/rooms/${roomId.toLowerCase()}`)
+    const res = await worker.fetch(`${API_BASE}/rooms/${roomId.toLowerCase()}`)
     expect(res.status).toBe(200)
     expect((await json(res)).roomId).toBe(roomId)
   })
 
   it('rejects malformed room IDs with a typed error', async () => {
     for (const bad of ['short', 'WAYTOOLONGID', 'has-0-and-o', 'not-a-room!']) {
-      const res = await worker.fetch(`http://example.com/rooms/${bad}`)
+      const res = await worker.fetch(`${API_BASE}/rooms/${bad}`)
       expect(res.status).toBe(400)
       const body = (await json(res)).error as Json
       expect(body.code).toBe('INVALID_MESSAGE')
@@ -79,7 +80,7 @@ describe('GET /rooms/:roomId', () => {
   })
 
   it('returns ROOM_NOT_FOUND for a well-formed ID that was never created', async () => {
-    const res = await worker.fetch('http://example.com/rooms/ZZZZZZZZ')
+    const res = await worker.fetch(`${API_BASE}/rooms/ZZZZZZZZ`)
     expect(res.status).toBe(404)
     expect(((await json(res)).error as Json).code).toBe('ROOM_NOT_FOUND')
   })
@@ -88,6 +89,12 @@ describe('GET /rooms/:roomId', () => {
 describe('unknown routes', () => {
   it('responds with a typed 404', async () => {
     const res = await worker.fetch('http://example.com/nope')
+    expect(res.status).toBe(404)
+    expect(((await json(res)).error as Json).code).toBe('NOT_FOUND')
+  })
+
+  it('does not expose unversioned API routes', async () => {
+    const res = await worker.fetch('http://example.com/health')
     expect(res.status).toBe(404)
     expect(((await json(res)).error as Json).code).toBe('NOT_FOUND')
   })
