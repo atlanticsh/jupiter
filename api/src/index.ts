@@ -7,6 +7,8 @@ export { RoomDurableObject };
 
 const app = new Hono<{ Bindings: Bindings }>();
 
+app.basePath("/api/v1")
+
 app.get("/health", (c) => c.json({ status: "ok" }));
 
 app.route("/rooms", rooms);
