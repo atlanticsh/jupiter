@@ -6,7 +6,7 @@
  */
 
 export type Peer = {
-  peerId: string
-  joinedAt: number
-  lastActivityAt: number
-}
+  peerId: string;
+  joinedAt: number;
+  lastActivityAt: number;
+};

@@ -1,4 +1,3 @@
 export type Bindings = {
-  ROOM: DurableObjectNamespace
-}
-
+  ROOM: DurableObjectNamespace;
+};
