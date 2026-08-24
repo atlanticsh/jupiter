@@ -10,18 +10,12 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as AboutRouteImport } from './routes/about'
 import { Route as JoinRoomIdRouteImport } from './routes/join_/$roomId'
 import { Route as JoinRoomIdSessionRouteImport } from './routes/join_/$roomId.session'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AboutRoute = AboutRouteImport.update({
-  id: '/about',
-  path: '/about',
   getParentRoute: () => rootRouteImport,
 } as any)
 const JoinRoomIdRoute = JoinRoomIdRouteImport.update({
@@ -37,34 +31,30 @@ const JoinRoomIdSessionRoute = JoinRoomIdSessionRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/about': typeof AboutRoute
   '/join_/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join_/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/about' | '/join/$roomId' | '/join/$roomId/session'
+  fullPaths: '/' | '/join/$roomId' | '/join/$roomId/session'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/about' | '/join/$roomId' | '/join/$roomId/session'
-  id: '__root__' | '/' | '/about' | '/join_/$roomId' | '/join_/$roomId/session'
+  to: '/' | '/join/$roomId' | '/join/$roomId/session'
+  id: '__root__' | '/' | '/join_/$roomId' | '/join_/$roomId/session'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  AboutRoute: typeof AboutRoute
   JoinRoomIdRoute: typeof JoinRoomIdRouteWithChildren
 }
 
@@ -75,13 +65,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/about': {
-      id: '/about'
-      path: '/about'
-      fullPath: '/about'
-      preLoaderRoute: typeof AboutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/join_/$roomId': {
@@ -115,7 +98,6 @@ const JoinRoomIdRouteWithChildren = JoinRoomIdRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  AboutRoute: AboutRoute,
   JoinRoomIdRoute: JoinRoomIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport

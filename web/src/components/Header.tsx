@@ -1,6 +1,3 @@
-import { Link } from '@tanstack/react-router'
-import ThemeToggle from './ThemeToggle'
-
 import Logo from '@/assets/logo.png'
 
 export default function Header() {
