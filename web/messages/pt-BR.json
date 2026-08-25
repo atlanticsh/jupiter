@@ -68,5 +68,13 @@
   "session_send_ping": "Enviar ping",
   "session_event_log": "Registro de eventos",
   "session_event_count": "{count} eventos",
-  "session_waiting_events": "Aguardando eventos…"
+  "session_waiting_events": "Aguardando eventos…",
+  "diagnostics_title": "Diagnóstico da conexão",
+  "diagnostics_ice_state": "Estado ICE",
+  "diagnostics_connection_state": "Estado da conexão",
+  "diagnostics_local_type": "Caminho local",
+  "diagnostics_remote_type": "Caminho remoto",
+  "diagnostics_rtt": "RTT",
+  "diagnostics_rtt_value": "{rtt} ms",
+  "diagnostics_unknown": "desconhecido"
 }

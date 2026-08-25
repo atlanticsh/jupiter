@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PeerLinkManager, type PeerLinkSnapshot } from './peerLinkManager'
+import { PeerLinkManager, type ConnectionDiagnostics, type PeerLinkSnapshot } from './peerLinkManager'
 import {
   SignalingClient,
   createRoom,
@@ -29,6 +29,7 @@ export function usePeerSession(apiBaseUrl: string) {
   const [roomId, setRoomId] = useState<string | null>(null)
   const [log, setLog] = useState<LogEntry[]>([])
   const [lastReceived, setLastReceived] = useState<string | null>(null)
+  const [diagnostics, setDiagnostics] = useState<ConnectionDiagnostics | null>(null)
 
   const signalingRef = useRef<SignalingClient | null>(null)
   const managerRef = useRef<PeerLinkManager | null>(null)
@@ -47,8 +48,12 @@ export function usePeerSession(apiBaseUrl: string) {
     if (snapshot.openLinkCount > 0) {
       setSessionState('connected')
     } else if (signalingRef.current !== null) {
+      // No open link: the last diagnostics reading no longer describes the
+      // active path, so drop it instead of showing stale values.
+      setDiagnostics(null)
       setSessionState(snapshot.linkCount > 0 ? 'connecting' : 'signaling')
     } else {
+      setDiagnostics(null)
       setSessionState('disconnected')
     }
   }, [])
@@ -81,6 +86,7 @@ export function usePeerSession(apiBaseUrl: string) {
       if (mountedRef.current) {
         setSelfPeerId(null)
         setRemotePeerId(null)
+        setDiagnostics(null)
         setSessionState(finalState)
       }
     },
@@ -202,6 +208,12 @@ export function usePeerSession(apiBaseUrl: string) {
         onReconnecting: () => {
           if (mountedRef.current) setSessionState('reconnecting')
         },
+        onDiagnostics: (_peerId, snapshot) => {
+          if (!mountedRef.current) return
+          // null means the link is gone; keep the last reading while the
+          // teardown state propagates so the UI does not flicker.
+          if (snapshot !== null) setDiagnostics(snapshot)
+        },
       })
       signalingRef.current = signaling
       managerRef.current = manager
@@ -256,6 +268,7 @@ export function usePeerSession(apiBaseUrl: string) {
       roomId,
       log,
       lastReceived,
+      diagnostics,
       join,
       createAndJoin,
       sendPing,
@@ -268,6 +281,7 @@ export function usePeerSession(apiBaseUrl: string) {
       roomId,
       log,
       lastReceived,
+      diagnostics,
       join,
       createAndJoin,
       sendPing,

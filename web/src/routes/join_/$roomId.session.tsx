@@ -29,6 +29,7 @@ function Session() {
     remotePeerId,
     log,
     lastReceived,
+    diagnostics,
     join,
     createAndJoin,
     sendPing,
@@ -81,6 +82,44 @@ function Session() {
                   {m.session_last_received()}
                 </dt>
                 <dd className="font-mono text-xs">{lastReceived ?? '—'}</dd>
+              </div>
+            </dl>
+
+            <dl className="mb-6 space-y-2 text-sm text-[var(--sea-ink-soft)]">
+              <dt className="font-semibold text-[var(--sea-ink)]">
+                {m.diagnostics_title()}
+              </dt>
+              <div className="flex justify-between gap-4 border-b border-[var(--line)] pb-2">
+                <dd className="m-0">{m.diagnostics_ice_state()}</dd>
+                <dt className="m-0 font-mono text-xs">
+                  {diagnostics?.iceState ?? m.diagnostics_unknown()}
+                </dt>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-[var(--line)] pb-2">
+                <dd className="m-0">{m.diagnostics_connection_state()}</dd>
+                <dt className="m-0 font-mono text-xs">
+                  {diagnostics?.connectionState ?? m.diagnostics_unknown()}
+                </dt>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-[var(--line)] pb-2">
+                <dd className="m-0">{m.diagnostics_local_type()}</dd>
+                <dt className="m-0 font-mono text-xs">
+                  {diagnostics?.selectedLocalType ?? m.diagnostics_unknown()}
+                </dt>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-[var(--line)] pb-2">
+                <dd className="m-0">{m.diagnostics_remote_type()}</dd>
+                <dt className="m-0 font-mono text-xs">
+                  {diagnostics?.selectedRemoteType ?? m.diagnostics_unknown()}
+                </dt>
+              </div>
+              <div className="flex justify-between gap-4 pb-2">
+                <dd className="m-0">{m.diagnostics_rtt()}</dd>
+                <dt className="m-0 font-mono text-xs">
+                  {diagnostics?.rttMs != null
+                    ? m.diagnostics_rtt_value({ rtt: diagnostics.rttMs })
+                    : m.diagnostics_unknown()}
+                </dt>
               </div>
             </dl>
 

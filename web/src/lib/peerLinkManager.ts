@@ -1,4 +1,11 @@
 import type { SignalMessage } from './signaling'
+import {
+  CONNECTION_TIMEOUT_MS,
+  ICE_RESTART_LIMIT,
+  RESTART_BACKOFF_BASE_MS,
+  STUN_SERVERS,
+} from './connectionConfig'
+import { createIceDiagnostics, type IceDiagnosticsSnapshot } from './iceDiagnostics'
 
 export type PeerLogKind = 'info' | 'signal' | 'data' | 'error'
 
@@ -8,12 +15,15 @@ export interface PeerLinkSnapshot {
   openLinkCount: number
 }
 
+export type ConnectionDiagnostics = IceDiagnosticsSnapshot
+
 interface PeerLinkCallbacks {
   send: (message: SignalMessage) => boolean
   log: (kind: PeerLogKind, text: string) => void
   onData: (text: string) => void
   onChange: (snapshot: PeerLinkSnapshot) => void
   onReconnecting: () => void
+  onDiagnostics?: (peerId: string, snapshot: ConnectionDiagnostics | null) => void
 }
 
 interface PeerLink {
@@ -23,10 +33,15 @@ interface PeerLink {
   pendingCandidates: RTCIceCandidateInit[]
   operations: Promise<void>
   closed: boolean
+  restarts: number
+  handshakeTimer: ReturnType<typeof setTimeout> | null
+  restartTimer: ReturnType<typeof setTimeout> | null
+  diagnosticsTimer: ReturnType<typeof setInterval> | null
 }
 
-const RTC_CONFIG: RTCConfiguration = { iceServers: [] }
+const RTC_CONFIG: RTCConfiguration = { iceServers: [...STUN_SERVERS] }
 const MAX_PENDING_CANDIDATES_PER_PEER = 256
+const DIAGNOSTICS_SAMPLE_INTERVAL_MS = 2_000
 
 /**
  * Owns the browser WebRTC objects for the current M1 session.
@@ -67,10 +82,17 @@ export class PeerLinkManager {
       pendingCandidates: [],
       operations: Promise.resolve(),
       closed: false,
+      restarts: 0,
+      handshakeTimer: null,
+      restartTimer: null,
+      diagnosticsTimer: null,
     }
     this.links.set(peerId, link)
     this.callbacks.log('info', `creating RTCPeerConnection with ${peerId}`)
     this.notify()
+
+    this.startHandshakePolicy(link)
+    this.startDiagnosticsSampling(link)
 
     pc.addEventListener('icecandidate', (event) => {
       if (!this.isCurrent(link) || !event.candidate) return
@@ -179,6 +201,8 @@ export class PeerLinkManager {
     this.links.delete(peerId)
     link.closed = true
     link.pendingCandidates.length = 0
+    this.stopHandshakePolicy(link)
+    this.stopDiagnosticsSampling(link)
     if (reason) this.callbacks.log('info', `${reason}: ${peerId}`)
 
     try {
@@ -223,6 +247,7 @@ export class PeerLinkManager {
     channel.addEventListener('open', () => {
       if (!this.isCurrent(link) || link.channel !== channel) return
       this.callbacks.log('data', `datachannel "${channel.label}" open with ${link.peerId}`)
+      this.stopHandshakePolicy(link)
       this.notify()
     })
 
@@ -275,6 +300,90 @@ export class PeerLinkManager {
 
   private isCurrent(link: PeerLink): boolean {
     return !this.closed && !link.closed && this.links.get(link.peerId) === link
+  }
+
+  /**
+   * M2 handshake policy: if the DataChannel has not opened within the
+   * connection budget, attempt an ICE restart with exponential backoff, at
+   * most ICE_RESTART_LIMIT times; then fail predictably. Opening the channel
+   * cancels everything.
+   */
+  private startHandshakePolicy(link: PeerLink): void {
+    this.scheduleHandshakeCheck(link, CONNECTION_TIMEOUT_MS)
+  }
+
+  private scheduleHandshakeCheck(link: PeerLink, delayMs: number): void {
+    link.handshakeTimer = setTimeout(() => {
+      link.handshakeTimer = null
+      if (!this.isCurrent(link)) return
+      if (link.channel?.readyState === 'open') return
+
+      if (link.restarts >= ICE_RESTART_LIMIT) {
+        this.callbacks.log(
+          'error',
+          `connection attempts exhausted with ${link.peerId} after ${link.restarts} ICE restart(s)`,
+        )
+        this.remove(link.peerId)
+        return
+      }
+
+      link.restarts += 1
+      const attempt = link.restarts
+      const backoff = Math.min(RESTART_BACKOFF_BASE_MS * 2 ** attempt, delayMs)
+      this.callbacks.log(
+        'info',
+        `connection stalled with ${link.peerId}; ICE restart ${attempt}/${ICE_RESTART_LIMIT} in ${backoff}ms`,
+      )
+      link.restartTimer = setTimeout(() => {
+        link.restartTimer = null
+        if (!this.isCurrent(link)) return
+        void this.enqueue(link, async () => {
+          await link.pc.setLocalDescription(await link.pc.createOffer({ iceRestart: true }))
+          this.callbacks.send({
+            type: 'offer',
+            targetPeerId: link.peerId,
+            sdp: link.pc.localDescription?.sdp ?? '',
+          })
+          this.callbacks.log('signal', `ICE restart offer sent to ${link.peerId}`)
+        }).catch((error) => this.reportFailure(link, 'ICE restart', error))
+        this.scheduleHandshakeCheck(link, CONNECTION_TIMEOUT_MS)
+      }, backoff)
+    }, delayMs)
+  }
+
+  private stopHandshakePolicy(link: PeerLink): void {
+    if (link.handshakeTimer !== null) {
+      clearTimeout(link.handshakeTimer)
+      link.handshakeTimer = null
+    }
+    if (link.restartTimer !== null) {
+      clearTimeout(link.restartTimer)
+      link.restartTimer = null
+    }
+  }
+
+  /** Periodic sanitized diagnostics for the diagnostics UI and logs. */
+  private startDiagnosticsSampling(link: PeerLink): void {
+    const diagnostics = createIceDiagnostics(link.pc)
+    const push = async () => {
+      if (!this.isCurrent(link)) return
+      try {
+        const snapshot = await diagnostics.sample()
+        if (this.isCurrent(link)) this.callbacks.onDiagnostics?.(link.peerId, snapshot)
+      } catch {
+        // Diagnostics must never disturb the session.
+      }
+    }
+    void push()
+    link.diagnosticsTimer = setInterval(push, DIAGNOSTICS_SAMPLE_INTERVAL_MS)
+  }
+
+  private stopDiagnosticsSampling(link: PeerLink): void {
+    if (link.diagnosticsTimer !== null) {
+      clearInterval(link.diagnosticsTimer)
+      link.diagnosticsTimer = null
+    }
+    this.callbacks.onDiagnostics?.(link.peerId, null)
   }
 
   private snapshot(): PeerLinkSnapshot {
