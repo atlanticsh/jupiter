@@ -1,150 +1,144 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Bindings } from "../types/bindings";
 import {
+  MAX_DISCOVERY_PEERS,
   MAX_SIGNALING_MESSAGE_BYTES,
+  serverMessageSchema,
   signalMessageSchema,
+  utf8ByteLength,
   type ServerMessage,
 } from "../schemas/signaling";
+import { roomIdParamSchema } from "../schemas/room";
 import { generatePeerId } from "../lib/ids";
-import { invalidMessage, peerNotFound, roomFull } from "../lib/errors";
 import { ErrorCode } from "../lib/errors";
-import { MAX_PEERS, ROOM_IDLE_EXPIRY_MS, type Room } from "../domain/room";
+import { ROOM_IDLE_EXPIRY_MS, type Room } from "../domain/room";
 import type { Peer } from "../domain/peer";
 
-/**
- * RoomDurableObject owns all state for one room:
- * room metadata, peer membership, WebSocket sessions and signaling routing.
- *
- * It never touches media. It validates every inbound message and routes
- * signaling payloads between peers.
- *
- * Uses the WebSocket Hibernation API so idle rooms cost nothing while
- * connections stay open.
- */
-export class RoomDurableObject extends DurableObject<Record<string, never>> {
-  private room: Room | null = null;
+const SIGNAL_RATE_WINDOW_MS = 10_000;
+export const SIGNAL_MESSAGES_PER_PEER_PER_WINDOW = 120;
+const SIGNAL_MESSAGES_PER_ROOM_PER_WINDOW = 600;
+const CONNECTIONS_PER_ROOM_PER_WINDOW = 120;
+const MAX_PROTOCOL_VIOLATIONS = 3;
 
-  /** Load persisted room metadata, if it exists. */
+interface SocketAttachment {
+  peerId: string;
+  rateWindowStartedAt: number;
+  messagesInWindow: number;
+  protocolViolations: number;
+}
+
+interface RateWindow {
+  startedAt: number;
+  count: number;
+}
+
+/**
+ * One hibernatable Durable Object owns one room's membership and signaling.
+ * It handles control metadata only; RTP and DataChannel payloads never enter it.
+ */
+export class RoomDurableObject extends DurableObject<Bindings> {
+  private room: Room | null = null;
+  private roomMessageRate: RateWindow = { startedAt: 0, count: 0 };
+  private roomConnectionRate: RateWindow = { startedAt: 0, count: 0 };
+  private readonly socketsByPeerId = new Map<string, WebSocket>();
+
   private async ensureLoaded(): Promise<void> {
     if (this.room) return;
 
-    // roomId is not derivable from the DO itself; it is persisted on creation.
     const stored = await this.ctx.storage.get<{
       roomId: string;
       createdAt: number;
       lastActivityAt: number;
     }>("room");
 
-    if (!stored) {
-      this.room = null;
-      return;
-    }
-
-    this.room = {
-      ...stored,
-      peers: new Map(),
-    };
+    this.room = stored ? { ...stored, peers: new Map() } : null;
   }
 
-  /**
-   * Create room state. Called by the HTTP route right after generating a
-   * fresh roomId, before any client connects.
-   */
-  async create(roomId: string): Promise<void> {
+  /** Validate the RPC command even though the Worker currently supplies it. */
+  async create(roomId: unknown): Promise<void> {
+    const validRoomId = roomIdParamSchema.parse(roomId);
     const now = Date.now();
-    this.room = { roomId, createdAt: now, lastActivityAt: now, peers: new Map() };
+    this.room = {
+      roomId: validRoomId,
+      createdAt: now,
+      lastActivityAt: now,
+      peers: new Map(),
+    };
     await this.ctx.storage.put("room", {
-      roomId,
+      roomId: validRoomId,
       createdAt: now,
       lastActivityAt: now,
     });
     await this.scheduleExpiry(now);
   }
 
-  /** Public snapshot used by GET /rooms/:roomId. No internal state exposed. */
   async status(): Promise<{
     roomId: string;
     status: "active" | "expired";
     peerCount: number;
-    maxPeers: number;
   } | null> {
     await this.ensureLoaded();
     if (this.room === null) return null;
 
-    const peerCount = this.livePeerIds().length;
-    if (peerCount === 0 && this.isIdleExpired()) {
-      return { roomId: this.room.roomId, status: "expired", peerCount: 0, maxPeers: MAX_PEERS };
-    }
-    return { roomId: this.room.roomId, status: "active", peerCount, maxPeers: MAX_PEERS };
+    const peerCount = this.livePeerCount();
+    return {
+      roomId: this.room.roomId,
+      status: peerCount === 0 && this.isIdleExpired() ? "expired" : "active",
+      peerCount,
+    };
   }
 
-  /**
-   * Upgrade an incoming request to a signaling WebSocket and admit the peer.
-   *
-   * Called via the DO's fetch() handler: a Response carrying a WebSocket
-   * cannot cross an RPC boundary, so the Worker forwards the raw upgrade
-   * request here.
-   */
+  /** A WebSocket-bearing Response must be produced inside the DO fetch handler. */
   override async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname.endsWith("/connect")) {
-      return this.connectWebSocket();
+    const url = new URL(request.url);
+    if (request.method !== "GET" || !url.pathname.endsWith("/connect")) {
+      return this.errorResponse(ErrorCode.INVALID_MESSAGE, "Unknown DO route.", 404);
     }
-    return Response.json(
-      { error: { code: ErrorCode.INVALID_MESSAGE, message: "Unknown DO route." } },
-      { status: 404 },
-    );
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return this.errorResponse(ErrorCode.INVALID_MESSAGE, "WebSocket upgrade required.", 426);
+    }
+    return this.connectWebSocket();
   }
 
-  async connectWebSocket(): Promise<Response> {
+  private async connectWebSocket(): Promise<Response> {
     await this.ensureLoaded();
 
     if (this.room === null) {
-      return Response.json(
-        { error: { code: ErrorCode.ROOM_NOT_FOUND, message: "Room does not exist." } },
-        { status: 404 },
-      );
+      return this.errorResponse(ErrorCode.ROOM_NOT_FOUND, "Room does not exist.", 404);
     }
 
     if (this.isIdleExpired() && this.ctx.getWebSockets().length === 0) {
       await this.closeRoom();
-      // Expiry means the room no longer accepts peers until recreated via POST /rooms.
-      return Response.json(
-        { error: { code: ErrorCode.ROOM_NOT_FOUND, message: "Room has expired." } },
-        { status: 404 },
+      return this.errorResponse(ErrorCode.ROOM_NOT_FOUND, "Room has expired.", 404);
+    }
+
+    if (!this.consumeWindow(this.roomConnectionRate, CONNECTIONS_PER_ROOM_PER_WINDOW)) {
+      return this.errorResponse(
+        ErrorCode.RATE_LIMITED,
+        "Room connection rate limit exceeded.",
+        429,
       );
     }
 
-    const livePeerIds = this.livePeerIds();
-    if (livePeerIds.length >= MAX_PEERS) {
-      return Response.json(
-        {
-          error: {
-            code: ErrorCode.ROOM_FULL,
-            message: `The room already has the maximum number of peers (${MAX_PEERS}).`,
-          },
-        },
-        { status: 409 },
-      );
-    }
-
+    const livePeerIds = this.livePeerIds(MAX_DISCOVERY_PEERS);
     const pair = new WebSocketPair();
     const server = pair[1];
-
-    this.ctx.acceptWebSocket(server);
-
     const peerId = generatePeerId();
     const now = Date.now();
-    const peer: Peer = { peerId, joinedAt: now, lastActivityAt: now };
 
-    this.serializeAttachment(server, peerId);
+    this.ctx.acceptWebSocket(server);
+    this.writeAttachment(server, {
+      peerId,
+      rateWindowStartedAt: now,
+      messagesInWindow: 0,
+      protocolViolations: 0,
+    });
+    this.socketsByPeerId.set(peerId, server);
+
+    const peer: Peer = { peerId, joinedAt: now, lastActivityAt: now };
     this.room.peers.set(peerId, peer);
     this.room.lastActivityAt = now;
-    await this.ctx.storage.put("room", {
-      roomId: this.room.roomId,
-      createdAt: this.room.createdAt,
-      lastActivityAt: this.room.lastActivityAt,
-    });
-
-    // Cancel any pending expiry alarm — the room just became active again.
+    await this.persistRoomMetadata();
     await this.ctx.storage.deleteAlarm();
 
     this.sendTo(server, { type: "connected", peerId, peers: livePeerIds });
@@ -156,8 +150,8 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     await this.ensureLoaded();
 
-    const peerId = this.deserializeAttachment(ws);
-    if (peerId === null) {
+    const attachment = this.readAttachment(ws);
+    if (attachment === null) {
       this.sendError(ws, ErrorCode.INVALID_PEER, "Connection is not registered as a peer.");
       ws.close(1008, "Unregistered peer");
       return;
@@ -165,11 +159,13 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
 
     if (typeof message !== "string") {
       this.sendError(ws, ErrorCode.INVALID_MESSAGE, "Signaling messages must be JSON text.");
+      ws.close(1003, "JSON text required");
       return;
     }
 
-    if (message.length > MAX_SIGNALING_MESSAGE_BYTES) {
+    if (utf8ByteLength(message) > MAX_SIGNALING_MESSAGE_BYTES) {
       this.sendError(ws, ErrorCode.INVALID_MESSAGE, "Message exceeds size limit.");
+      ws.close(1009, "Message too large");
       return;
     }
 
@@ -177,16 +173,26 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
     try {
       parsed = JSON.parse(message);
     } catch {
-      this.sendError(ws, ErrorCode.INVALID_MESSAGE, "Malformed JSON.");
+      this.rejectProtocolViolation(ws, attachment, "Malformed JSON.");
       return;
     }
 
     const result = signalMessageSchema.safeParse(parsed);
     if (!result.success) {
-      this.sendError(ws, ErrorCode.INVALID_MESSAGE, "Invalid signaling message schema.");
+      this.rejectProtocolViolation(ws, attachment, "Invalid signaling message schema.");
       return;
     }
 
+    if (
+      !this.consumePeerMessage(ws, attachment) ||
+      !this.consumeWindow(this.roomMessageRate, SIGNAL_MESSAGES_PER_ROOM_PER_WINDOW)
+    ) {
+      this.sendError(ws, ErrorCode.RATE_LIMITED, "Signaling rate limit exceeded.");
+      ws.close(1008, "Signaling rate limit exceeded");
+      return;
+    }
+
+    const peerId = attachment.peerId;
     const msg = result.data;
 
     try {
@@ -199,7 +205,6 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
             sdp: msg.sdp,
           });
           break;
-
         case "ice-candidate":
           this.routeTo(msg.targetPeerId, {
             type: "ice-candidate",
@@ -207,17 +212,10 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
             candidate: msg.candidate,
           });
           break;
-
-        case "peer-ready":
-          // Optional readiness announcement. Reserved for future negotiation;
-          // currently updates activity only.
-          break;
-
         case "leave":
           ws.close(1000, "peer left");
           break;
       }
-
       this.touchPeer(peerId);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith(ErrorCode.PEER_NOT_FOUND)) {
@@ -236,60 +234,103 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
     await this.removePeer(ws);
   }
 
-  /**
-   * Expiry alarm: fires after the grace period following room creation or
-   * last activity with no peers. Clears durable state; the room identity dies.
-   */
   override async alarm(): Promise<void> {
     await this.ensureLoaded();
-    if (this.livePeerIds().length > 0) {
-      // Peers are present; activity should have cancelled this alarm. Reschedule defensively.
+    if (this.livePeerCount() > 0) {
       await this.scheduleExpiry(Date.now());
       return;
     }
     await this.closeRoom();
   }
 
-  // -----------------------------------------------------------------------
-  // Internals
-  // -----------------------------------------------------------------------
+  private consumePeerMessage(ws: WebSocket, attachment: SocketAttachment): boolean {
+    const now = Date.now();
+    if (now - attachment.rateWindowStartedAt >= SIGNAL_RATE_WINDOW_MS) {
+      attachment.rateWindowStartedAt = now;
+      attachment.messagesInWindow = 0;
+    }
+    attachment.messagesInWindow += 1;
+    this.writeAttachment(ws, attachment);
+    return attachment.messagesInWindow <= SIGNAL_MESSAGES_PER_PEER_PER_WINDOW;
+  }
 
-  private livePeerIds(): string[] {
+  private rejectProtocolViolation(
+    ws: WebSocket,
+    attachment: SocketAttachment,
+    message: string,
+  ): void {
+    attachment.protocolViolations += 1;
+    this.writeAttachment(ws, attachment);
+    this.sendError(ws, ErrorCode.INVALID_MESSAGE, message);
+    if (attachment.protocolViolations >= MAX_PROTOCOL_VIOLATIONS) {
+      ws.close(1008, "Repeated protocol violations");
+    }
+  }
+
+  private consumeWindow(window: RateWindow, limit: number): boolean {
+    const now = Date.now();
+    if (now - window.startedAt >= SIGNAL_RATE_WINDOW_MS) {
+      window.startedAt = now;
+      window.count = 0;
+    }
+    window.count += 1;
+    return window.count <= limit;
+  }
+
+  private livePeerIds(limit: number): string[] {
     const ids: string[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const id = this.deserializeAttachment(ws);
-      if (id !== null) ids.push(id);
+      const attachment = this.readAttachment(ws);
+      if (attachment !== null) {
+        ids.push(attachment.peerId);
+        this.socketsByPeerId.set(attachment.peerId, ws);
+        if (ids.length >= limit) break;
+      }
     }
     return ids;
   }
 
+  private livePeerCount(): number {
+    return this.ctx.getWebSockets().length;
+  }
+
   private touchPeer(peerId: string): void {
     if (this.room === null) return;
+    const now = Date.now();
     const peer = this.room.peers.get(peerId);
-    if (peer) {
-      peer.lastActivityAt = Date.now();
-    }
-    this.room.lastActivityAt = Date.now();
+    if (peer) peer.lastActivityAt = now;
+    this.room.lastActivityAt = now;
   }
 
   private async removePeer(ws: WebSocket): Promise<void> {
     await this.ensureLoaded();
     if (this.room === null) return;
-    const peerId = this.deserializeAttachment(ws);
-    if (peerId === null) return;
 
+    const attachment = this.readAttachment(ws);
+    if (attachment === null) return;
+    const { peerId } = attachment;
+
+    // A socket can surface through either close or error. Clearing the
+    // attachment makes membership removal and peer-left fanout idempotent.
+    ws.serializeAttachment(null);
+    this.socketsByPeerId.delete(peerId);
     this.room.peers.delete(peerId);
     this.room.lastActivityAt = Date.now();
+    await this.persistRoomMetadata();
+    this.broadcast({ type: "peer-left", peerId });
+
+    if (this.livePeerCount() === 0) {
+      await this.scheduleExpiry(Date.now());
+    }
+  }
+
+  private async persistRoomMetadata(): Promise<void> {
+    if (this.room === null) return;
     await this.ctx.storage.put("room", {
       roomId: this.room.roomId,
       createdAt: this.room.createdAt,
       lastActivityAt: this.room.lastActivityAt,
     });
-    this.broadcast({ type: "peer-left", peerId });
-
-    if (this.livePeerIds().length === 0) {
-      await this.scheduleExpiry(Date.now());
-    }
   }
 
   private async scheduleExpiry(from: number): Promise<void> {
@@ -297,51 +338,87 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
   }
 
   private isIdleExpired(): boolean {
-    if (this.room === null) return true;
-    return Date.now() - this.room.lastActivityAt > ROOM_IDLE_EXPIRY_MS;
+    return this.room === null || Date.now() - this.room.lastActivityAt > ROOM_IDLE_EXPIRY_MS;
   }
 
   private async closeRoom(): Promise<void> {
     this.broadcast({ type: "room-closed" });
     for (const ws of this.ctx.getWebSockets()) {
-      ws.close(1001, "room closed");
+      try {
+        ws.close(1001, "room closed");
+      } catch {
+        // Socket closure is best effort during room teardown.
+      }
     }
     this.room = null;
+    this.socketsByPeerId.clear();
     await this.ctx.storage.deleteAll();
     await this.ctx.storage.deleteAlarm();
   }
 
   private findSocket(peerId: string): WebSocket | null {
+    const cached = this.socketsByPeerId.get(peerId);
+    if (cached) return cached;
+
+    let scanned = 0;
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.deserializeAttachment(ws) === peerId) return ws;
+      if (scanned >= MAX_DISCOVERY_PEERS) break;
+      scanned += 1;
+      const attachment = this.readAttachment(ws);
+      if (attachment !== null) {
+        this.socketsByPeerId.set(attachment.peerId, ws);
+        if (attachment.peerId === peerId) return ws;
+      }
     }
     return null;
   }
 
-  private routeTo(targetPeerId: string, msg: ServerMessage): void {
+  private routeTo(targetPeerId: string, message: ServerMessage): void {
     const target = this.findSocket(targetPeerId);
     if (target === null) {
       throw new Error(`${ErrorCode.PEER_NOT_FOUND}: ${targetPeerId}`);
     }
-    this.sendTo(target, msg);
-  }
-
-  private sendTo(ws: WebSocket, msg: ServerMessage): void {
-    ws.send(JSON.stringify(msg));
-  }
-
-  private broadcast(msg: ServerMessage): void {
-    const payload = JSON.stringify(msg);
-    for (const ws of this.ctx.getWebSockets()) {
-      ws.send(payload);
+    try {
+      this.sendTo(target, message);
+    } catch {
+      this.socketsByPeerId.delete(targetPeerId);
+      throw new Error(`${ErrorCode.PEER_NOT_FOUND}: ${targetPeerId}`);
     }
   }
 
-  private broadcastExcept(exceptPeerId: string, msg: ServerMessage): void {
-    const payload = JSON.stringify(msg);
+  private encode(message: ServerMessage): string {
+    return JSON.stringify(serverMessageSchema.parse(message));
+  }
+
+  private sendTo(ws: WebSocket, message: ServerMessage): void {
+    ws.send(this.encode(message));
+  }
+
+  private broadcast(message: ServerMessage): void {
+    const payload = this.encode(message);
+    let sent = 0;
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.deserializeAttachment(ws) !== exceptPeerId) {
+      if (sent >= MAX_DISCOVERY_PEERS) break;
+      try {
         ws.send(payload);
+        sent += 1;
+      } catch {
+        // A concurrent close must not abort membership cleanup for other peers.
+      }
+    }
+  }
+
+  private broadcastExcept(exceptPeerId: string, message: ServerMessage): void {
+    const payload = this.encode(message);
+    let sent = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (sent >= MAX_DISCOVERY_PEERS) break;
+      if (this.readAttachment(ws)?.peerId === exceptPeerId) continue;
+      try {
+        ws.send(payload);
+        sent += 1;
+      } catch {
+        // Best-effort presence fanout; direct signaling remains target-addressed.
       }
     }
   }
@@ -350,19 +427,46 @@ export class RoomDurableObject extends DurableObject<Record<string, never>> {
     this.sendTo(ws, { type: "error", code, message });
   }
 
-  /**
-   * The Hibernation API supports per-socket attachments, but they must be
-   * serialized tags. We store the peerId as a plain string tag via
-   * serializeAttachment and read it back safely.
-   */
-  private serializeAttachment(ws: WebSocket, peerId: string): void {
-    (ws as WebSocket & { __peerId?: string }).serializeAttachment(peerId);
+  private errorResponse(code: string, message: string, status: number): Response {
+    return Response.json({ error: { code, message } }, { status });
   }
 
-  private deserializeAttachment(ws: WebSocket): string | null {
+  private writeAttachment(ws: WebSocket, attachment: SocketAttachment): void {
+    ws.serializeAttachment(attachment);
+  }
+
+  private readAttachment(ws: WebSocket): SocketAttachment | null {
     try {
       const value = ws.deserializeAttachment() as unknown;
-      return typeof value === "string" ? value : null;
+      if (typeof value === "string") {
+        return {
+          peerId: value,
+          rateWindowStartedAt: Date.now(),
+          messagesInWindow: 0,
+          protocolViolations: 0,
+        };
+      }
+      if (
+        value !== null &&
+        typeof value === "object" &&
+        "peerId" in value &&
+        typeof value.peerId === "string" &&
+        "rateWindowStartedAt" in value &&
+        typeof value.rateWindowStartedAt === "number" &&
+        "messagesInWindow" in value &&
+        typeof value.messagesInWindow === "number"
+      ) {
+        return {
+          peerId: value.peerId,
+          rateWindowStartedAt: value.rateWindowStartedAt,
+          messagesInWindow: value.messagesInWindow,
+          protocolViolations:
+            "protocolViolations" in value && typeof value.protocolViolations === "number"
+              ? value.protocolViolations
+              : 0,
+        };
+      }
+      return null;
     } catch {
       return null;
     }

@@ -76,7 +76,7 @@ async function main() {
   const created = await fetch(`${BASE}/rooms`, { method: "POST" });
   assert(created.status === 201, "POST /rooms returns 201");
   const room = await created.json();
-  assert(/^[A-Z2-9]{8}$/.test(room.roomId), `roomId format (${room.roomId})`);
+  assert(/^[A-HJ-NP-Z2-9]{8}$/.test(room.roomId), `roomId format (${room.roomId})`);
   assert(
     room.joinUrl.endsWith(`/join/${room.roomId}`),
     `joinUrl points at the room (${room.joinUrl})`,
@@ -148,7 +148,7 @@ async function main() {
   assert(Boolean(errAtA.message), "invalid message produces typed error");
 
   // --- Routing to nonexistent peer ---
-  a.send({ type: "offer", targetPeerId: "peer_DOESNOTEXIST99", sdp: "x" });
+  a.send({ type: "offer", targetPeerId: "peer_BBBBBBBBBBBBBBBB", sdp: "x" });
   const errNotFound = await a.waitFor(
     (m) => m.type === "error" && m.code === "PEER_NOT_FOUND",
     "PEER_NOT_FOUND error",
@@ -159,29 +159,19 @@ async function main() {
   status = await fetch(`${BASE}/rooms/${room.roomId}`).then((r) => r.json());
   assert(status.peerCount === 2, `room reports 2 peers (${status.peerCount})`);
 
-  // --- Room capacity: 5 peers max, 6th rejected ---
+  // --- Best-effort admission: no product-level peer cap ---
   const extra = [new Client("C"), new Client("D"), new Client("E")];
   for (const cl of extra) await cl.connect(room.roomId);
   status = await fetch(`${BASE}/rooms/${room.roomId}`).then((r) => r.json());
-  assert(status.peerCount === 5, `room at capacity reports 5 peers (${status.peerCount})`);
+  assert(status.peerCount === 5, `room reports 5 peers (${status.peerCount})`);
 
   const f = new Client("F");
-  let fullRejected = false;
-  try {
-    await f.connect(room.roomId);
-    // A connection that gets accepted then immediately closed with room-full
-    // surfaces as an error message or non-101 response.
-    const fullMsg = await f.waitFor(
-      (m) => m.type === "room-full" || m.type === "error",
-      "room-full",
-      3000,
-    );
-    fullRejected = true;
-  } catch {
-    fullRejected = true;
-  }
-  assert(fullRejected, "6th peer is rejected when room is full");
-  for (const cl of [...extra]) cl.close();
+  await f.connect(room.roomId);
+  await f.waitFor((m) => m.type === "connected", "sixth peer connected");
+  status = await fetch(`${BASE}/rooms/${room.roomId}`).then((r) => r.json());
+  assert(status.peerCount === 6, `room admits and reports 6 peers (${status.peerCount})`);
+  assert(!("maxPeers" in status), "room status has no legacy maxPeers field");
+  for (const cl of extra) cl.close();
   f.close();
 
   // --- Clean disconnects; A notified of B leaving ---

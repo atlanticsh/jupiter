@@ -1,27 +1,48 @@
 import { Hono } from "hono";
 import type { Bindings } from "../types/bindings";
-import { roomIdParamSchema, roomStatusSchema } from "../schemas/room";
+import { createRoomResponseSchema, roomIdParamSchema, roomStatusSchema } from "../schemas/room";
 import { generateRoomId } from "../lib/ids";
 import { errorResponse, jsonError, jsonOk } from "../lib/responses";
 import { ErrorCode, invalidMessage } from "../lib/errors";
 
 export const rooms = new Hono<{ Bindings: Bindings }>();
 
-function roomStub(c: any, roomId: string) {
-  return c.env.ROOM.getByName(roomId);
+function roomIdFromParam(value: string): string {
+  const parsed = roomIdParamSchema.safeParse(value.toUpperCase());
+  if (!parsed.success) throw invalidMessage("Malformed room ID.");
+  return parsed.data;
+}
+
+function rateLimitActor(request: Request): string {
+  return (
+    request.headers.get("CF-Connecting-IP") ??
+    request.headers.get("X-Real-IP") ??
+    request.headers.get("Origin") ??
+    "anonymous"
+  );
 }
 
 /** POST /rooms — create a room with a cryptographically secure random ID. */
 rooms.post("/", async (c) => {
   try {
+    const outcome = await c.env.ROOM_CREATION_RATE_LIMITER.limit({
+      key: `create-room:${rateLimitActor(c.req.raw)}`,
+    });
+    if (!outcome.success) {
+      return jsonError(c, ErrorCode.RATE_LIMITED, "Room creation rate limit exceeded.", 429);
+    }
+
     const roomId = generateRoomId();
-    const stub = roomStub(c, roomId);
+    const stub = c.env.ROOM.getByName(roomId);
     await stub.create(roomId);
 
     const url = new URL(c.req.url);
-    const joinUrl = `${url.protocol}//${url.host}/join/${roomId}`;
+    const response = createRoomResponseSchema.parse({
+      roomId,
+      joinUrl: `${url.protocol}//${url.host}/join/${roomId}`,
+    });
 
-    return jsonOk(c, { roomId, joinUrl }, 201);
+    return jsonOk(c, response, 201);
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -30,50 +51,31 @@ rooms.post("/", async (c) => {
 /** GET /rooms/:roomId — public room status. No internal state exposed. */
 rooms.get("/:roomId", async (c) => {
   try {
-    // Room IDs are case-insensitive in practice: normalize to upper-case.
-    const parsedId = roomIdParamSchema.safeParse(c.req.param("roomId").toUpperCase());
-    if (!parsedId.success) {
-      throw invalidMessage("Malformed room ID.");
-    }
+    const roomId = roomIdFromParam(c.req.param("roomId"));
+    const status = await c.env.ROOM.getByName(roomId).status();
 
-    const stub = roomStub(c, parsedId.data);
-
-    let status: unknown;
-    try {
-      status = await stub.status();
-    } catch {
+    if (status === null) {
       return jsonError(c, ErrorCode.ROOM_NOT_FOUND, "Room not found.", 404);
     }
-
-    if (status && typeof status === "object" && "roomId" in status) {
-      return jsonOk(c, roomStatusSchema.parse(status));
-    }
-    return jsonError(c, ErrorCode.ROOM_NOT_FOUND, "Room not found.", 404);
+    return jsonOk(c, roomStatusSchema.parse(status));
   } catch (error) {
     return errorResponse(c, error);
   }
 });
 
-/**
- * GET /rooms/:roomId/socket — signaling WebSocket.
- *
- * The request is forwarded to the room's Durable Object, which owns the
- * upgrade, peer admission and all subsequent signaling traffic.
- */
+/** GET /rooms/:roomId/socket — hibernatable signaling WebSocket. */
 rooms.get("/:roomId/socket", async (c) => {
   try {
-    const parsedId = roomIdParamSchema.safeParse(c.req.param("roomId").toUpperCase());
-    if (!parsedId.success) {
-      throw invalidMessage("Malformed room ID.");
+    if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+      return jsonError(c, ErrorCode.INVALID_MESSAGE, "WebSocket upgrade required.", 426);
     }
 
-    const stub = roomStub(c, parsedId.data);
-    // The WebSocket upgrade must happen inside the Durable Object, so the raw
-    // request is forwarded through its fetch() handler.
+    const roomId = roomIdFromParam(c.req.param("roomId"));
     const url = new URL(c.req.url);
-    const doUrl = `${url.protocol}//room${parsedId.data}${url.pathname}/connect`;
+    const doUrl = `${url.protocol}//room${roomId}${url.pathname}/connect`;
     const doRequest = new Request(doUrl, c.req.raw);
-    return await stub.fetch(doRequest);
+
+    return await c.env.ROOM.getByName(roomId).fetch(doRequest);
   } catch (error) {
     return errorResponse(c, error);
   }

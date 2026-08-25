@@ -6,7 +6,6 @@
 
 export const ErrorCode = {
   ROOM_NOT_FOUND: "ROOM_NOT_FOUND",
-  ROOM_FULL: "ROOM_FULL",
   ROOM_CLOSED: "ROOM_CLOSED",
   INVALID_MESSAGE: "INVALID_MESSAGE",
   INVALID_PEER: "INVALID_PEER",
@@ -34,14 +33,6 @@ export function roomNotFound(roomId?: string): ApiError {
     ErrorCode.ROOM_NOT_FOUND,
     404,
     roomId ? `Room ${roomId} does not exist or has expired.` : "Room not found.",
-  );
-}
-
-export function roomFull(maxPeers: number): ApiError {
-  return new ApiError(
-    ErrorCode.ROOM_FULL,
-    409,
-    `The room already has the maximum number of peers (${maxPeers}).`,
   );
 }
 

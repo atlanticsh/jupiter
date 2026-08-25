@@ -1,10 +1,13 @@
-import { exports } from 'cloudflare:workers'
-import { describe, it, expect, beforeEach } from 'vitest'
+import { exports } from "cloudflare:workers";
+import { env, runInDurableObject } from "cloudflare:test";
+import { describe, it, expect, beforeEach } from "vitest";
+import app from "../src/index";
+import type { Bindings } from "../src/types/bindings";
 
-type Json = Record<string, unknown>
+type Json = Record<string, unknown>;
 
 async function json(res: Response): Promise<Json> {
-  return (await res.json()) as Json
+  return (await res.json()) as Json;
 }
 
 /**
@@ -13,89 +16,186 @@ async function json(res: Response): Promise<Json> {
  * vitest-pool-workers integration.
  */
 
-const worker = exports.default
-const API_BASE = 'http://example.com/api/v1'
+const worker = exports.default;
+const API_BASE = "https://example.com/api/v1";
 
 async function createRoom(): Promise<{ roomId: string; joinUrl: string }> {
-  const res = await worker.fetch(`${API_BASE}/rooms`, { method: 'POST' })
-  expect(res.status).toBe(201)
-  return (await res.json()) as { roomId: string; joinUrl: string }
+  const res = await worker.fetch(`${API_BASE}/rooms`, { method: "POST" });
+  expect(res.status).toBe(201);
+  return (await res.json()) as { roomId: string; joinUrl: string };
 }
 
-describe('GET /api/v1/health', () => {
-  it('returns ok', async () => {
-    const res = await worker.fetch(`${API_BASE}/health`)
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ status: 'ok' })
-  })
-})
+describe("GET /api/v1/health", () => {
+  it("returns ok", async () => {
+    const res = await worker.fetch(`${API_BASE}/health`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok" });
+  });
+});
 
-describe('POST /api/v1/rooms', () => {
-  it('creates a room with a shareable random ID and join URL', async () => {
-    const room = await createRoom()
-    expect(room.roomId).toMatch(/^[A-Z2-9]{8}$/)
-    expect(room.joinUrl).toBe(`http://example.com/join/${room.roomId}`)
-  })
+describe("POST /api/v1/rooms", () => {
+  it("creates a room with a shareable random ID and join URL", async () => {
+    const room = await createRoom();
+    expect(room.roomId).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+    expect(room.joinUrl).toBe(`https://example.com/join/${room.roomId}`);
+  });
 
-  it('generates distinct IDs across calls', async () => {
-    const a = await createRoom()
-    const b = await createRoom()
-    expect(a.roomId).not.toBe(b.roomId)
-  })
-})
+  it("generates distinct IDs across calls", async () => {
+    const a = await createRoom();
+    const b = await createRoom();
+    expect(a.roomId).not.toBe(b.roomId);
+  });
 
-describe('GET /api/v1/rooms/:roomId', () => {
-  let roomId: string
+  it("fails closed when the creation rate limiter rejects the actor", async () => {
+    const bindings: Bindings = {
+      ROOM: env.ROOM,
+      ROOM_CREATION_RATE_LIMITER: {
+        limit: async () => ({ success: false }),
+      },
+    };
+
+    const res = await app.request(`${API_BASE}/rooms`, { method: "POST" }, bindings);
+    expect(res.status).toBe(429);
+    expect(((await json(res)).error as Json).code).toBe("RATE_LIMITED");
+  });
+});
+
+describe("GET /api/v1/rooms/:roomId", () => {
+  let roomId: string;
   beforeEach(async () => {
-    ;({ roomId } = await createRoom())
-  })
+    ({ roomId } = await createRoom());
+  });
 
-  it('reports an empty active room without leaking internal state', async () => {
-    const res = await worker.fetch(`${API_BASE}/rooms/${roomId}`)
-    expect(res.status).toBe(200)
-    const body = await json(res)
+  it("reports an empty active room without leaking internal state", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms/${roomId}`);
+    expect(res.status).toBe(200);
+    const body = await json(res);
     expect(body).toEqual({
       roomId,
-      status: 'active',
+      status: "active",
       peerCount: 0,
-      maxPeers: 5,
-    })
+    });
     // No SDP/ICE/internal fields.
-    expect(Object.keys(body)).toEqual(['roomId', 'status', 'peerCount', 'maxPeers'])
-  })
+    expect(Object.keys(body)).toEqual(["roomId", "status", "peerCount"]);
+  });
 
-  it('accepts lowercase room IDs (case-insensitive)', async () => {
-    const res = await worker.fetch(`${API_BASE}/rooms/${roomId.toLowerCase()}`)
-    expect(res.status).toBe(200)
-    expect((await json(res)).roomId).toBe(roomId)
-  })
+  it("accepts lowercase room IDs (case-insensitive)", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms/${roomId.toLowerCase()}`);
+    expect(res.status).toBe(200);
+    expect((await json(res)).roomId).toBe(roomId);
+  });
 
-  it('rejects malformed room IDs with a typed error', async () => {
-    for (const bad of ['short', 'WAYTOOLONGID', 'has-0-and-o', 'not-a-room!']) {
-      const res = await worker.fetch(`${API_BASE}/rooms/${bad}`)
-      expect(res.status).toBe(400)
-      const body = (await json(res)).error as Json
-      expect(body.code).toBe('INVALID_MESSAGE')
+  it("rejects malformed room IDs with a typed error", async () => {
+    for (const bad of [
+      "short",
+      "WAYTOOLONGID",
+      "has-0-and-o",
+      "not-a-room!",
+      "IIIIIIII",
+      "OOOOOOOO",
+    ]) {
+      const res = await worker.fetch(`${API_BASE}/rooms/${bad}`);
+      expect(res.status).toBe(400);
+      const body = (await json(res)).error as Json;
+      expect(body.code).toBe("INVALID_MESSAGE");
     }
-  })
+  });
 
-  it('returns ROOM_NOT_FOUND for a well-formed ID that was never created', async () => {
-    const res = await worker.fetch(`${API_BASE}/rooms/ZZZZZZZZ`)
-    expect(res.status).toBe(404)
-    expect(((await json(res)).error as Json).code).toBe('ROOM_NOT_FOUND')
-  })
-})
+  it("returns ROOM_NOT_FOUND for a well-formed ID that was never created", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms/ZZZZZZZZ`);
+    expect(res.status).toBe(404);
+    expect(((await json(res)).error as Json).code).toBe("ROOM_NOT_FOUND");
+  });
+});
 
-describe('unknown routes', () => {
-  it('responds with a typed 404', async () => {
-    const res = await worker.fetch('http://example.com/nope')
-    expect(res.status).toBe(404)
-    expect(((await json(res)).error as Json).code).toBe('NOT_FOUND')
-  })
+describe("HTTP and WebSocket boundaries", () => {
+  it("rejects plaintext requests outside loopback development", async () => {
+    const res = await worker.fetch("http://example.com/api/v1/health");
+    expect(res.status).toBe(400);
+    expect(((await json(res)).error as Json).code).toBe("INVALID_MESSAGE");
+  });
 
-  it('does not expose unversioned API routes', async () => {
-    const res = await worker.fetch('http://example.com/health')
-    expect(res.status).toBe(404)
-    expect(((await json(res)).error as Json).code).toBe('NOT_FOUND')
-  })
-})
+  it("adds CORS headers only for an origin listed in ALLOWED_ORIGINS", async () => {
+    const allowed = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { Origin: "http://localhost:3000" },
+    });
+    expect(allowed.status).toBe(201);
+    expect(allowed.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost:3000");
+
+    const denied = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { Origin: "https://malicious.example" },
+    });
+    expect(denied.status).toBe(403);
+  });
+
+  it("honors a custom ALLOWED_ORIGINS value supplied through bindings", async () => {
+    const bindings: Bindings = {
+      ROOM: env.ROOM,
+      ROOM_CREATION_RATE_LIMITER: { limit: async () => ({ success: true }) },
+      ALLOWED_ORIGINS: "https://staging.jupiter.example",
+    };
+
+    const allowed = await app.request(
+      `${API_BASE}/rooms`,
+      { method: "POST", headers: { Origin: "https://staging.jupiter.example" } },
+      bindings,
+    );
+    expect(allowed.status).toBe(201);
+
+    const stillDenied = await app.request(
+      `${API_BASE}/rooms`,
+      { method: "POST", headers: { Origin: "http://localhost:3000" } },
+      bindings,
+    );
+    expect(stillDenied.status).toBe(403);
+  });
+
+  it("requires an actual WebSocket upgrade and rejects a disallowed Origin", async () => {
+    const { roomId } = await createRoom();
+    const socketUrl = `${API_BASE}/rooms/${roomId}/socket`;
+
+    const notUpgrade = await worker.fetch(socketUrl);
+    expect(notUpgrade.status).toBe(426);
+
+    const crossSite = await worker.fetch(socketUrl, {
+      headers: {
+        Upgrade: "websocket",
+        Origin: "https://malicious.example",
+      },
+    });
+    expect(crossSite.status).toBe(403);
+
+    const allowed = await worker.fetch(socketUrl, {
+      headers: {
+        Upgrade: "websocket",
+        Origin: "http://localhost:3000",
+      },
+    });
+    expect(allowed.status).toBe(101);
+    allowed.webSocket?.accept();
+    allowed.webSocket?.close(1000, "test complete");
+  });
+
+  it("validates room IDs passed directly across the Durable Object RPC boundary", async () => {
+    const stub = env.ROOM.getByName("rpc-boundary-validation");
+    await expect(
+      runInDurableObject(stub, async (instance) => instance.create("IIIIIIII")),
+    ).rejects.toThrow(/roomId/i);
+  });
+});
+
+describe("unknown routes", () => {
+  it("responds with a typed 404", async () => {
+    const res = await worker.fetch("https://example.com/nope");
+    expect(res.status).toBe(404);
+    expect(((await json(res)).error as Json).code).toBe("NOT_FOUND");
+  });
+
+  it("does not expose unversioned API routes", async () => {
+    const res = await worker.fetch("https://example.com/health");
+    expect(res.status).toBe(404);
+    expect(((await json(res)).error as Json).code).toBe("NOT_FOUND");
+  });
+});
