@@ -6,6 +6,10 @@
 
 The system is architected as a **client-to-client P2P system**.
 
+For voice topology, screen distribution, participant scaling, relay selection,
+or media quality policy, read `docs/p2p-hybrid-architecture.md` and follow
+`MILESTONES.md` in order.
+
 Platforms do not define networking roles.
 
 A supported client should be able to establish a session with any other supported client without requiring the protocol or control plane to know whether that client is running on desktop, laptop, Android, or another future platform.
@@ -15,9 +19,11 @@ The initial validation sequence is:
 1. Desktop ↔ Desktop / Laptop
 2. Desktop ↔ Android
 3. Audio between two clients
-4. Video between two clients
-5. 720p60 target
-6. Up to 5 peers
+4. Direct screen sharing between two clients
+5. Receiver-aware adaptive screen quality
+6. Direct multi-peer voice and screen distribution
+7. Shallow peer-relay screen distribution
+8. Self-healing topology
 
 The current implementation focus is the **Cloudflare control plane and signaling layer**.
 
@@ -86,7 +92,7 @@ Responsibilities:
 - Track connected peers
 - Exchange WebRTC signaling messages
 - Exchange ICE candidates
-- Enforce room limits
+- Coordinate topology instructions and relay assignments
 - Handle peer connection and disconnection events
 - Generate secure room identifiers
 
@@ -129,7 +135,7 @@ Client A ═════════════ Client B
             P2P
 ```
 
-Later small-room topology:
+Example small-room topology (not a participant limit):
 
 ```text
              Peer A
@@ -160,7 +166,7 @@ Implement only what is required to support:
 6. Exchanging ICE candidates
 7. Tracking peers in a room
 8. Removing disconnected peers
-9. Enforcing room capacity
+9. Admitting peers without a product-level participant cap
 10. Closing or expiring abandoned rooms
 
 The first technical success criterion is:
@@ -305,8 +311,7 @@ Example:
 {
   "roomId": "7FK2XP9Q",
   "status": "active",
-  "peerCount": 2,
-  "maxPeers": 5
+  "peerCount": 2
 }
 ```
 
@@ -392,9 +397,6 @@ type ServerMessage =
       peerId: string
     }
   | {
-      type: 'room-full'
-    }
-  | {
       type: 'room-closed'
     }
   | {
@@ -472,18 +474,12 @@ RoomDurableObject
 └── websocket sessions
 ```
 
-Maximum peers:
-
-```text
-5
-```
-
 The Durable Object is responsible for:
 
 - accepting WebSocket connections
 - assigning peer IDs
-- enforcing room capacity
 - routing signaling messages
+- coordinating validated topology instructions and relay assignments
 - broadcasting join/leave events
 - cleaning up disconnected peers
 - tracking room lifecycle
@@ -683,7 +679,7 @@ At minimum:
 - random peer IDs
 - strict schema validation
 - message size limits
-- peer count enforcement
+- rate limits and bounded control-plane work
 - room expiration
 - origin validation where appropriate
 - no media persistence
@@ -723,8 +719,8 @@ Example:
 ```json
 {
   "error": {
-    "code": "ROOM_FULL",
-    "message": "The room already has the maximum number of peers."
+    "code": "RATE_LIMITED",
+    "message": "Too many signaling requests. Retry after the backoff period."
   }
 }
 ```
@@ -733,7 +729,6 @@ Potential codes:
 
 ```text
 ROOM_NOT_FOUND
-ROOM_FULL
 ROOM_CLOSED
 INVALID_MESSAGE
 INVALID_PEER
@@ -780,7 +775,7 @@ Prioritize tests for:
 - room creation
 - peer join
 - peer leave
-- room capacity
+- sixth-peer admission without a product-level room cap
 - invalid signaling messages
 - routing between peers
 - nonexistent target peers
@@ -873,9 +868,11 @@ Never proxy normal media through Hono or Durable Objects.
 
 Do not begin with audio or video.
 
-## 4. Maximum 5 peers in MVP
+## 4. No artificial participant limit
 
-Do not architect for large audiences.
+Optimize rooms with three to five peers. Admit larger rooms as best effort and
+adapt behavior from measured bandwidth, topology, device performance, and
+network stability rather than a fixed count.
 
 ## 5. No SFU in MVP
 
@@ -938,15 +935,21 @@ P2P DataChannel
     ↓
 NAT/STUN/TURN reliability
     ↓
-Audio
+Two-peer voice
     ↓
-Video
+Direct screen sharing
     ↓
-720p60
+Capabilities and WebRTC telemetry
     ↓
-A/V synchronization
+Adaptive screen quality with voice priority
     ↓
-Up to 5 peers
+Multi-peer foundation
+    ↓
+Direct voice mesh and direct screen fan-out
+    ↓
+Relay selection and shallow peer-relay overlay
+    ↓
+Self-healing topology
 ```
 
 Each stage should introduce one major new source of complexity.
@@ -989,11 +992,12 @@ Jupiter reaches its intended MVP when:
 5. Direct P2P is preferred.
 6. TURN works as fallback when required.
 7. Audio works between two clients.
-8. Video works between two clients.
-9. The system reaches approximately 720p60 under suitable network conditions.
-10. Audio and video remain synchronized.
-11. The same protocol works across desktop and Android clients.
-12. The room can support up to 5 peers without SFU.
+8. Direct screen sharing works between two clients.
+9. Screen quality adapts from receiver capabilities and live WebRTC telemetry.
+10. Voice remains prioritized when screen sharing consumes bandwidth.
+11. The same protocol works across desktop and mobile/tablet browsers.
+12. Three to five peers are optimized without an SFU.
+13. Larger rooms are admitted as best effort without an artificial cap.
 
 ---
 
