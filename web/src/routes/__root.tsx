@@ -5,6 +5,8 @@ import { TanStackDevtools } from '@tanstack/react-devtools'
 import appCss from '../styles.css?url'
 import { TooltipProvider } from '#/components/ui/tooltip'
 import { ThemeProvider } from '#/components/theme-provider'
+import * as m from '#/paraglide/messages.js'
+import { getLocale, getTextDirection } from '#/paraglide/runtime.js'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -17,7 +19,7 @@ export const Route = createRootRoute({
         content: 'width=device-width, initial-scale=1',
       },
       {
-        title: 'TanStack Start Starter',
+        title: m.meta_title(),
       },
     ],
     links: [
@@ -32,7 +34,11 @@ export const Route = createRootRoute({
 
 function RootDocument() {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html
+      lang={getLocale()}
+      dir={getTextDirection()}
+      suppressHydrationWarning
+    >
       <head>
         <HeadContent />
       </head>

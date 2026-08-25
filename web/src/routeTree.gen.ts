@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SvgRouteImport } from './routes/svg'
 import { Route as JoinRoomIdRouteImport } from './routes/join_/$roomId'
 import { Route as JoinRoomIdSessionRouteImport } from './routes/join_/$roomId.session'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SvgRoute = SvgRouteImport.update({
+  id: '/svg',
+  path: '/svg',
   getParentRoute: () => rootRouteImport,
 } as any)
 const JoinRoomIdRoute = JoinRoomIdRouteImport.update({
@@ -31,30 +37,34 @@ const JoinRoomIdSessionRoute = JoinRoomIdSessionRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/svg': typeof SvgRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/svg': typeof SvgRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/svg': typeof SvgRoute
   '/join_/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join_/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/join/$roomId' | '/join/$roomId/session'
+  fullPaths: '/' | '/svg' | '/join/$roomId' | '/join/$roomId/session'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/join/$roomId' | '/join/$roomId/session'
-  id: '__root__' | '/' | '/join_/$roomId' | '/join_/$roomId/session'
+  to: '/' | '/svg' | '/join/$roomId' | '/join/$roomId/session'
+  id: '__root__' | '/' | '/svg' | '/join_/$roomId' | '/join_/$roomId/session'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SvgRoute: typeof SvgRoute
   JoinRoomIdRoute: typeof JoinRoomIdRouteWithChildren
 }
 
@@ -65,6 +75,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/svg': {
+      id: '/svg'
+      path: '/svg'
+      fullPath: '/svg'
+      preLoaderRoute: typeof SvgRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/join_/$roomId': {
@@ -98,6 +115,7 @@ const JoinRoomIdRouteWithChildren = JoinRoomIdRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SvgRoute: SvgRoute,
   JoinRoomIdRoute: JoinRoomIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
