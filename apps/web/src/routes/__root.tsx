@@ -32,7 +32,7 @@ export const Route = createRootRoute({
   shellComponent: RootDocument,
 })
 
-function RootDocument() {
+function RootDocument({ children }: { children: React.ReactNode }) {
   return (
     <html
       lang={getLocale()}
@@ -42,10 +42,10 @@ function RootDocument() {
       <head>
         <HeadContent />
       </head>
-      <body className="font-sans antialiased">
+      <body className="antialiased">
         <ThemeProvider defaultTheme="system" storageKey="theme">
           <TooltipProvider>
-            <Outlet />
+            {children}
           </TooltipProvider>
         </ThemeProvider>
         <TanStackDevtools

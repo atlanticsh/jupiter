@@ -20,11 +20,7 @@ export default function Header() {
   return (
 
 
-    <header className="fixed inset-x-0 top-0 z-50 p-6 flex items-center justify-center bg-background/60 backdrop-blur-xl">
-      <nav
-        aria-label={m.nav_how()}
-        className="mx-auto grid grid-cols-3 max-w-5xl items-center justify-between"
-      >
+    <header className="fixed top-0 z-50 max-w-5xl w-full py-6 flex items-center justify-between bg-background/60 backdrop-blur-xl">
         <div className="flex items-center justify-start gap-2.5">
           <img src={Logo} alt="jupiter" className="size-9 rounded-full" />
           <h1 className='flex flex-col -space-y-2'>
@@ -46,7 +42,6 @@ export default function Header() {
         <div className="flex items-center gap-2.5 justify-end">
           <LanguageSwitcher/>
         </div>
-      </nav>
     </header>
   )
 }

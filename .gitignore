@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+.turbo/
+
+# build outputs
+dist/
+.output/
+
+# env & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# logs
+*.log
+
+# misc
+.DS_Store
+
+# vite cache at repo root (legacy, pre-turborepo dev runs)
+web/
