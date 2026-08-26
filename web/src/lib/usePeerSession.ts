@@ -164,7 +164,7 @@ export function usePeerSession(apiBaseUrl: string) {
   )
 
   const join = useCallback(
-    async (id: string) => {
+    async (id: string, joinToken?: string | null) => {
       if (signalingRef.current) {
         appendLog('error', 'already in a session')
         return
@@ -179,7 +179,7 @@ export function usePeerSession(apiBaseUrl: string) {
 
       let url: string
       try {
-        url = signalingUrl(apiBaseUrl, normalized)
+        url = signalingUrl(apiBaseUrl, normalized, joinToken)
       } catch {
         appendLog('error', 'invalid room ID')
         setSessionState('failed')

@@ -10,7 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ChatRouteImport } from './routes/chat'
 import { Route as SvgRouteImport } from './routes/svg'
+import { Route as ChatRoomIdRouteImport } from './routes/chat_.$roomId'
 import { Route as JoinRoomIdRouteImport } from './routes/join_/$roomId'
 import { Route as JoinRoomIdSessionRouteImport } from './routes/join_/$roomId.session'
 
@@ -19,9 +21,19 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ChatRoute = ChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SvgRoute = SvgRouteImport.update({
   id: '/svg',
   path: '/svg',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChatRoomIdRoute = ChatRoomIdRouteImport.update({
+  id: '/chat_/$roomId',
+  path: '/chat/$roomId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const JoinRoomIdRoute = JoinRoomIdRouteImport.update({
@@ -37,34 +49,61 @@ const JoinRoomIdSessionRoute = JoinRoomIdSessionRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/chat': typeof ChatRoute
   '/svg': typeof SvgRoute
+  '/chat/$roomId': typeof ChatRoomIdRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/chat': typeof ChatRoute
   '/svg': typeof SvgRoute
+  '/chat/$roomId': typeof ChatRoomIdRoute
   '/join/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/chat': typeof ChatRoute
   '/svg': typeof SvgRoute
+  '/chat_/$roomId': typeof ChatRoomIdRoute
   '/join_/$roomId': typeof JoinRoomIdRouteWithChildren
   '/join_/$roomId/session': typeof JoinRoomIdSessionRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/svg' | '/join/$roomId' | '/join/$roomId/session'
+  fullPaths:
+    | '/'
+    | '/chat'
+    | '/svg'
+    | '/chat/$roomId'
+    | '/join/$roomId'
+    | '/join/$roomId/session'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/svg' | '/join/$roomId' | '/join/$roomId/session'
-  id: '__root__' | '/' | '/svg' | '/join_/$roomId' | '/join_/$roomId/session'
+  to:
+    | '/'
+    | '/chat'
+    | '/svg'
+    | '/chat/$roomId'
+    | '/join/$roomId'
+    | '/join/$roomId/session'
+  id:
+    | '__root__'
+    | '/'
+    | '/chat'
+    | '/svg'
+    | '/chat_/$roomId'
+    | '/join_/$roomId'
+    | '/join_/$roomId/session'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ChatRoute: typeof ChatRoute
   SvgRoute: typeof SvgRoute
+  ChatRoomIdRoute: typeof ChatRoomIdRoute
   JoinRoomIdRoute: typeof JoinRoomIdRouteWithChildren
 }
 
@@ -77,11 +116,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/chat': {
+      id: '/chat'
+      path: '/chat'
+      fullPath: '/chat'
+      preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/svg': {
       id: '/svg'
       path: '/svg'
       fullPath: '/svg'
       preLoaderRoute: typeof SvgRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/chat_/$roomId': {
+      id: '/chat_/$roomId'
+      path: '/chat/$roomId'
+      fullPath: '/chat/$roomId'
+      preLoaderRoute: typeof ChatRoomIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/join_/$roomId': {
@@ -115,7 +168,9 @@ const JoinRoomIdRouteWithChildren = JoinRoomIdRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ChatRoute: ChatRoute,
   SvgRoute: SvgRoute,
+  ChatRoomIdRoute: ChatRoomIdRoute,
   JoinRoomIdRoute: JoinRoomIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport

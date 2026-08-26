@@ -202,10 +202,11 @@ function apiEndpointUrl(baseUrl: string, path: string): URL {
   return new URL(path.replace(/^\/+/, ''), base)
 }
 
-/** Build the signaling WS URL for a room from the current page location. */
-export function signalingUrl(baseUrl: string, roomId: string): string {
+/** Build the signaling WS URL for a room, attaching the capability token. */
+export function signalingUrl(baseUrl: string, roomId: string, joinToken?: string | null): string {
   const url = apiEndpointUrl(baseUrl, `rooms/${roomIdSchema.parse(roomId)}/socket`)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  if (joinToken) url.searchParams.set('token', joinToken)
   return url.toString()
 }
 
