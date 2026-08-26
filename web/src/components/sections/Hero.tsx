@@ -16,10 +16,10 @@ export function Hero() {
   const [error] = useState<string | null>(null)
 
   return (
-    <section className="mx-auto flex min-h-svh max-w-7xl items-center justify-between px-5">
-      <div className='flex items-start justify-center gap-5'>
-        <div>
-          {/*<motion.div
+    <section className='mx-auto flex min-h-svh w-full border-b'>
+      <div className="container mx-auto flex flex-col  max-w-5xl items-center justify-center gap-10">
+
+          <motion.div
             variants={rise}
             initial="hidden"
             animate="show"
@@ -34,7 +34,7 @@ export function Hero() {
 
               {m.hero_badge()}
             </Badge>
-          </motion.div>*/}
+          </motion.div>
 
           <motion.h1
             variants={rise}
@@ -45,10 +45,34 @@ export function Hero() {
               delay: 0.08,
               ease: [0.22, 1, 0.36, 1],
             }}
-            className="text-5xl max-w-md text-left  font-semibold"
+            className="text-7xl max-w-2xl text-center  font-semibold"
           >
             {m.hero_title()}
           </motion.h1>
+
+
+
+          <motion.p
+            variants={rise}
+            initial="hidden"
+            animate="show"
+            transition={{
+              duration: 0.65,
+              delay: 0.16,
+              ease: [0.22, 1, 0.36, 1],
+            }}
+            className="max-w-2xl text-wrap text-center font-medium text-muted-foreground"
+          >
+            {m.hero_description()}
+          </motion.p>
+
+
+
+          {error ? (
+            <p role="alert" className="mt-5 text-sm text-[#ff9b9b]">
+              {error}
+            </p>
+        ) : null}
 
           <motion.div
             variants={rise}
@@ -81,30 +105,7 @@ export function Hero() {
               {m.hero_have_code()}
             </Button>
           </motion.div>
-
-        </div>
-          <motion.p
-            variants={rise}
-            initial="hidden"
-            animate="show"
-            transition={{
-              duration: 0.65,
-              delay: 0.16,
-              ease: [0.22, 1, 0.36, 1],
-            }}
-            className="mt-6 max-w-lg text-left text-lg leading-8 text-muted-foreground"
-          >
-            {m.hero_description()}
-          </motion.p>
-
-
-
-          {error ? (
-            <p role="alert" className="mt-5 text-sm text-[#ff9b9b]">
-              {error}
-            </p>
-          ) : null}
-        </div>
+      </div>
     </section>
   )
 }
