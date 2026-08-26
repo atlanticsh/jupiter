@@ -10,3 +10,12 @@ export type Peer = {
   joinedAt: number;
   lastActivityAt: number;
 };
+
+/**
+ * Password-derived room gate. Only the hash and its salt are persisted;
+ * the plaintext password exists solely inside one request.
+ */
+export type RoomPasswordRecord = {
+  salt: string;
+  hash: string;
+};

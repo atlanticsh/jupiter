@@ -29,3 +29,14 @@ export function generateRoomId(): string {
 export function generatePeerId(): string {
   return `peer_${randomString(PEER_ALPHABET, PEER_ID_LENGTH)}`;
 }
+
+const JOIN_TOKEN_LENGTH = 32;
+
+/**
+ * Generate the opaque capability token issued when a room is created or
+ * joined with its password. It proves knowledge of the room password at
+ * the WebSocket gate without ever carrying the password itself.
+ */
+export function generateJoinToken(): string {
+  return randomString(ROOM_ALPHABET, JOIN_TOKEN_LENGTH);
+}

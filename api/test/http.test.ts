@@ -60,6 +60,160 @@ describe("POST /api/v1/rooms", () => {
   });
 });
 
+describe("room passwords", () => {
+  it("creates an open room without a token and admits a tokenless socket", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms`, { method: "POST" });
+    const body = (await res.json()) as { hasPassword: boolean; joinToken?: string };
+    expect(body.hasPassword).toBe(false);
+    expect(body.joinToken).toBeUndefined();
+
+    // Tokenless upgrade succeeds on an open room.
+    const ws = await worker.fetch(`${API_BASE}/rooms/${body.roomId}/socket`, {
+      headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
+    });
+    expect(ws.status).toBe(101);
+    ws.webSocket?.accept();
+    ws.webSocket?.close(1000, "test complete");
+  });
+
+  it("creates a password-protected room and returns the creator token", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "s3cret-pass" }),
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as {
+      roomId: string;
+      hasPassword: boolean;
+      joinToken: string;
+    };
+    expect(body.hasPassword).toBe(true);
+    expect(body.joinToken).toMatch(/^[A-HJ-NP-Z2-9]{32}$/);
+
+    // Public status must not leak whether the room is protected.
+    const status = await worker.fetch(`${API_BASE}/rooms/${body.roomId}`);
+    expect(Object.keys(await status.json())).toEqual(["roomId", "status", "peerCount"]);
+  });
+
+  it("rejects a websocket without a valid token on a protected room", async () => {
+    const created = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "s3cret-pass" }),
+    });
+    const { roomId, joinToken } = (await created.json()) as {
+      roomId: string;
+      joinToken: string;
+    };
+    const socketUrl = `${API_BASE}/rooms/${roomId}/socket`;
+
+    // No token at all.
+    const noToken = await worker.fetch(socketUrl, {
+      headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
+    });
+    expect(noToken.status).toBe(403);
+    expect(((await noToken.json()).error as Json).code).toBe("INVALID_PEER");
+
+    // Wrong token.
+    const badToken = await worker.fetch(`${socketUrl}?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`, {
+      headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
+    });
+    expect(badToken.status).toBe(403);
+
+    // The creator's own token works.
+    const good = await worker.fetch(`${socketUrl}?token=${joinToken}`, {
+      headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
+    });
+    expect(good.status).toBe(101);
+    good.webSocket?.accept();
+    good.webSocket?.close(1000, "test complete");
+  });
+
+  it("exchanges a correct password for a join token", async () => {
+    const created = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "s3cret-pass" }),
+    });
+    const { roomId } = (await created.json()) as { roomId: string };
+
+    const joined = await worker.fetch(`${API_BASE}/rooms/${roomId}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "s3cret-pass" }),
+    });
+    expect(joined.status).toBe(200);
+    const body = (await joined.json()) as {
+      roomId: string;
+      hasPassword: boolean;
+      joinToken: string;
+    };
+    expect(body.roomId).toBe(roomId);
+    expect(body.hasPassword).toBe(true);
+    expect(body.joinToken).toMatch(/^[A-HJ-NP-Z2-9]{32}$/);
+
+    // The exchanged token opens the socket.
+    const ws = await worker.fetch(`${API_BASE}/rooms/${roomId}/socket?token=${body.joinToken}`, {
+      headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
+    });
+    expect(ws.status).toBe(101);
+    ws.webSocket?.accept();
+    ws.webSocket?.close(1000, "test complete");
+  });
+
+  it("rejects a wrong or missing password with 403 and never 404-vs-403 confusion for live rooms", async () => {
+    const created = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "s3cret-pass" }),
+    });
+    const { roomId } = (await created.json()) as { roomId: string };
+
+    const wrong = await worker.fetch(`${API_BASE}/rooms/${roomId}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "wrong-password" }),
+    });
+    expect(wrong.status).toBe(403);
+    expect(((await wrong.json()).error as Json).code).toBe("INVALID_MESSAGE");
+
+    const missing = await worker.fetch(`${API_BASE}/rooms/${roomId}/join`, {
+      method: "POST",
+    });
+    expect(missing.status).toBe(403);
+
+    // A well-formed but nonexistent room still reports ROOM_NOT_FOUND.
+    const ghost = await worker.fetch(`${API_BASE}/rooms/ZZZZZZZZ/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "whatever" }),
+    });
+    expect(ghost.status).toBe(404);
+    expect(((await ghost.json()).error as Json).code).toBe("ROOM_NOT_FOUND");
+  });
+
+  it("rejects malformed password payloads", async () => {
+    const res = await worker.fetch(`${API_BASE}/rooms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "ab" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("does not require a password when joining an open room", async () => {
+    const { roomId } = await createRoom();
+    const joined = await worker.fetch(`${API_BASE}/rooms/${roomId}/join`, {
+      method: "POST",
+    });
+    expect(joined.status).toBe(200);
+    const body = (await joined.json()) as { hasPassword: boolean; joinToken: string };
+    expect(body.hasPassword).toBe(false);
+    expect(body.joinToken).toMatch(/^[A-HJ-NP-Z2-9]{32}$/);
+  });
+});
+
 describe("GET /api/v1/rooms/:roomId", () => {
   let roomId: string;
   beforeEach(async () => {

@@ -8,11 +8,12 @@ import {
   utf8ByteLength,
   type ServerMessage,
 } from "../schemas/signaling";
-import { roomIdParamSchema } from "../schemas/room";
-import { generatePeerId } from "../lib/ids";
+import { roomIdParamSchema, joinTokenSchema } from "../schemas/room";
+import { generatePeerId, generateJoinToken } from "../lib/ids";
 import { ErrorCode } from "../lib/errors";
-import { ROOM_IDLE_EXPIRY_MS, type Room } from "../domain/room";
-import type { Peer } from "../domain/peer";
+import { hashRoomPassword, verifyRoomPassword } from "../lib/password";
+import { ROOM_IDLE_EXPIRY_MS, type Room, type StoredRoom } from "../domain/room";
+import type { Peer, RoomPasswordRecord } from "../domain/peer";
 
 const SIGNAL_RATE_WINDOW_MS = 10_000;
 export const SIGNAL_MESSAGES_PER_PEER_PER_WINDOW = 120;
@@ -38,6 +39,9 @@ interface RateWindow {
  */
 export class RoomDurableObject extends DurableObject<Bindings> {
   private room: Room | null = null;
+  private storedPassword: RoomPasswordRecord | null = null;
+  /** Issued capability tokens; small and bounded by the room lifetime. */
+  private readonly joinTokens = new Set<string>();
   private roomMessageRate: RateWindow = { startedAt: 0, count: 0 };
   private roomConnectionRate: RateWindow = { startedAt: 0, count: 0 };
   private readonly socketsByPeerId = new Map<string, WebSocket>();
@@ -45,18 +49,26 @@ export class RoomDurableObject extends DurableObject<Bindings> {
   private async ensureLoaded(): Promise<void> {
     if (this.room) return;
 
-    const stored = await this.ctx.storage.get<{
-      roomId: string;
-      createdAt: number;
-      lastActivityAt: number;
-    }>("room");
+    const stored = await this.ctx.storage.get<StoredRoom>("room");
 
-    this.room = stored ? { ...stored, peers: new Map() } : null;
+    this.room = stored
+      ? {
+          roomId: stored.roomId,
+          createdAt: stored.createdAt,
+          lastActivityAt: stored.lastActivityAt,
+          peers: new Map(),
+        }
+      : null;
+    this.storedPassword = stored?.password ?? null;
   }
 
-  /** Validate the RPC command even though the Worker currently supplies it. */
-  async create(roomId: unknown): Promise<void> {
+  /**
+   * Validate the RPC command even though the Worker currently supplies it.
+   * `password` is optional; when present, only its hash is persisted.
+   */
+  async create(roomId: unknown, password?: string): Promise<string> {
     const validRoomId = roomIdParamSchema.parse(roomId);
+    const record = password === undefined ? null : await hashRoomPassword(password);
     const now = Date.now();
     this.room = {
       roomId: validRoomId,
@@ -64,14 +76,68 @@ export class RoomDurableObject extends DurableObject<Bindings> {
       lastActivityAt: now,
       peers: new Map(),
     };
+    this.storedPassword = record;
     await this.ctx.storage.put("room", {
       roomId: validRoomId,
       createdAt: now,
       lastActivityAt: now,
-    });
+      password: record,
+    } satisfies StoredRoom);
     await this.scheduleExpiry(now);
+
+    // Open rooms need no capability token; only gated rooms issue one here.
+    if (record === null) {
+      this.joinTokens.clear();
+      return "";
+    }
+
+    // The creator knows the password: issue a token.
+    const joinToken = generateJoinToken();
+    this.joinTokens.add(joinToken);
+    return joinToken;
   }
 
+  /**
+   * Exchange a room password for a WebSocket capability token.
+   * Throws ROOM_NOT_FOUND / INVALID_MESSAGE on failure.
+   */
+  async join(
+    roomId: unknown,
+    password?: string,
+  ): Promise<{
+    roomId: string;
+    hasPassword: boolean;
+    joinToken: string;
+  }> {
+    await this.ensureLoaded();
+    const validRoomId = roomIdParamSchema.parse(roomId);
+    if (this.room === null) {
+      throw new Error(`${ErrorCode.ROOM_NOT_FOUND}: room does not exist`);
+    }
+    if (this.isIdleExpired() && this.ctx.getWebSockets().length === 0) {
+      await this.closeRoom();
+      throw new Error(`${ErrorCode.ROOM_NOT_FOUND}: room has expired`);
+    }
+
+    const hasPassword = this.storedPassword !== null;
+    if (hasPassword && this.storedPassword !== null) {
+      if (password === undefined) {
+        throw new Error(`${ErrorCode.INVALID_MESSAGE}: room requires a password`);
+      }
+      const ok = await verifyRoomPassword(password, this.storedPassword);
+      if (!ok) {
+        throw new Error(`${ErrorCode.INVALID_MESSAGE}: invalid room password`);
+      }
+    }
+
+    let joinToken = generateJoinToken();
+    // Validate against our own schema before handing it out.
+    joinToken = joinTokenSchema.parse(joinToken);
+    this.joinTokens.add(joinToken);
+    return { roomId: validRoomId, hasPassword, joinToken };
+  }
+
+  /** Public status never exposes whether a room has a password. */
   async status(): Promise<{
     roomId: string;
     status: "active" | "expired";
@@ -97,6 +163,17 @@ export class RoomDurableObject extends DurableObject<Bindings> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return this.errorResponse(ErrorCode.INVALID_MESSAGE, "WebSocket upgrade required.", 426);
     }
+
+    const token = url.searchParams.get("token");
+    if (this.storedPassword !== null) {
+      // Password-protected room: the WebSocket gate demands a capability
+      // token issued by create/join. Tokens are opaque and reusable for
+      // the room lifetime so reconnects do not re-prompt.
+      if (token === null || !this.joinTokens.has(token)) {
+        return this.errorResponse(ErrorCode.INVALID_PEER, "A valid room token is required.", 403);
+      }
+    }
+
     return this.connectWebSocket();
   }
 
@@ -330,7 +407,8 @@ export class RoomDurableObject extends DurableObject<Bindings> {
       roomId: this.room.roomId,
       createdAt: this.room.createdAt,
       lastActivityAt: this.room.lastActivityAt,
-    });
+      password: this.storedPassword,
+    } satisfies StoredRoom);
   }
 
   private async scheduleExpiry(from: number): Promise<void> {

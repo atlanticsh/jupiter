@@ -1,4 +1,4 @@
-import type { Peer } from "./peer";
+import type { Peer, RoomPasswordRecord } from "./peer";
 
 /**
  * Room domain model. Ephemeral state, owned by the room's Durable Object.
@@ -20,4 +20,12 @@ export type Room = {
   createdAt: number;
   lastActivityAt: number;
   peers: Map<string, Peer>;
+};
+
+export type StoredRoom = {
+  roomId: string;
+  createdAt: number;
+  lastActivityAt: number;
+  /** Present only when the room was created with a password. */
+  password: RoomPasswordRecord | null;
 };
