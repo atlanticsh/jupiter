@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PeerLinkManager } from './peerLinkManager'
+import type { SignalMessage } from './signaling'
 import {
   CONNECTION_TIMEOUT_MS,
   ICE_RESTART_LIMIT,
@@ -10,7 +11,7 @@ type Callbacks = ConstructorParameters<typeof PeerLinkManager>[0]
 
 function makeCallbacks() {
   return {
-    send: vi.fn(() => true),
+    send: vi.fn((_message: SignalMessage) => true),
     log: vi.fn(),
     onData: vi.fn(),
     onChange: vi.fn(),
@@ -39,6 +40,9 @@ class FakePeerConnection extends EventTarget {
 
   createdChannels: FakeDataChannel[] = []
   restarts = 0
+  rollbacks = 0
+  setRemoteCalls: Array<Partial<RTCSessionDescriptionInit>> = []
+  sentAnswers: string[] = []
 
   constructor(config?: RTCConfiguration) {
     super()
@@ -58,23 +62,37 @@ class FakePeerConnection extends EventTarget {
   }
 
   async createAnswer(): Promise<RTCSessionDescriptionInit> {
+    this.sentAnswers.push('v=0-answer')
     return { type: 'answer', sdp: 'v=0-answer' }
   }
 
   async setLocalDescription(description?: Partial<RTCSessionDescriptionInit>) {
-    if (description?.type === 'rollback') return
+    if (description?.type === 'rollback') {
+      this.rollbacks += 1
+      // Rollback returns the signaling state to stable.
+      this.signalingState = 'stable'
+      this.localDescription = null
+      return
+    }
     // An offer without explicit SDP is the ICE-restart shape.
-    if (description?.type === 'offer' && !description.sdp) this.restarts += 1
+    if (description?.type === 'offer' && !description.sdp) {
+      this.restarts += 1
+      this.signalingState = 'have-local-offer'
+    }
     if (description?.sdp) {
       this.localDescription = {
         type: description.type!,
         sdp: description.sdp,
       } as unknown as RTCSessionDescription
+      if (description.type === 'offer') this.signalingState = 'have-local-offer'
+      if (description.type === 'answer') this.signalingState = 'stable'
     }
   }
 
   async setRemoteDescription(description: Partial<RTCSessionDescriptionInit>) {
+    this.setRemoteCalls.push(description)
     this.remoteDescription = description as RTCSessionDescription
+    if (description.type === 'offer') this.signalingState = 'have-remote-offer'
   }
 
   async addIceCandidate() {}
@@ -167,6 +185,56 @@ describe('M2 connection policy in PeerLinkManager', () => {
       'error',
       expect.stringContaining('connection attempts exhausted'),
     )
+    manager.close()
+  })
+
+  it('resolves SDP glare by rolling back the pending local offer', async () => {
+    const callbacks = makeCallbacks()
+    const manager = new PeerLinkManager(callbacks as unknown as Callbacks)
+    // Initiator: sends its own offer and enters have-local-offer.
+    const link = manager.ensure(PEER, true)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const pc = link!.pc as unknown as FakePeerConnection
+    expect(pc.signalingState).toBe('have-local-offer')
+    expect(pc.rollbacks).toBe(0)
+
+    // The remote peer's own ICE-restart offer arrives: glare.
+    manager.acceptOffer(PEER, 'v=0-remote-offer')
+    // acceptOffer enqueues; let the serialized operation run.
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Rollback resolved our pending offer, then the remote offer was applied.
+    expect(pc.rollbacks).toBe(1)
+    expect(pc.signalingState).toBe('stable')
+    expect(pc.remoteDescription?.sdp).toBe('v=0-remote-offer')
+
+    // And an answer went back so the pair converges with one surviving offer.
+    expect(pc.sentAnswers.length).toBe(1)
+    const answers = callbacks.send.mock.calls.filter(
+      ([message]) => (message as SignalMessage).type === 'answer',
+    )
+    expect(answers).toHaveLength(1)
+    const answerMessage = answers[0][0] as Extract<SignalMessage, { type: 'answer' }>
+    expect(answerMessage.sdp).toBe('v=0-answer')
+    manager.close()
+  })
+
+  it('does not roll back when accepting an offer in stable state', async () => {
+    const callbacks = makeCallbacks()
+    const manager = new PeerLinkManager(callbacks as unknown as Callbacks)
+    // Non-initiator: no local offer, signaling stays stable.
+    const link = manager.ensure(PEER, false)
+
+    const pc = link!.pc as unknown as FakePeerConnection
+    expect(pc.signalingState).toBe('stable')
+
+    manager.acceptOffer(PEER, 'v=0-remote-offer')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(pc.rollbacks).toBe(0)
+    expect(pc.setRemoteCalls.map((call) => call.type)).toEqual(['offer'])
+    expect(pc.sentAnswers.length).toBe(1)
     manager.close()
   })
 })
