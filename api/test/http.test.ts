@@ -63,7 +63,11 @@ describe("POST /api/v1/rooms", () => {
 describe("room passwords", () => {
   it("creates an open room without a token and admits a tokenless socket", async () => {
     const res = await worker.fetch(`${API_BASE}/rooms`, { method: "POST" });
-    const body = (await res.json()) as { hasPassword: boolean; joinToken?: string };
+    const body = (await res.json()) as {
+      roomId: string;
+      hasPassword: boolean;
+      joinToken?: string;
+    };
     expect(body.hasPassword).toBe(false);
     expect(body.joinToken).toBeUndefined();
 
@@ -113,7 +117,7 @@ describe("room passwords", () => {
       headers: { Upgrade: "websocket", Origin: "http://localhost:3000" },
     });
     expect(noToken.status).toBe(403);
-    expect(((await noToken.json()).error as Json).code).toBe("INVALID_PEER");
+    expect(((await json(noToken)) as { error?: Json }).error?.code).toBe("INVALID_PEER");
 
     // Wrong token.
     const badToken = await worker.fetch(`${socketUrl}?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`, {
@@ -176,7 +180,7 @@ describe("room passwords", () => {
       body: JSON.stringify({ password: "wrong-password" }),
     });
     expect(wrong.status).toBe(403);
-    expect(((await wrong.json()).error as Json).code).toBe("INVALID_MESSAGE");
+    expect(((await json(wrong)) as { error?: Json }).error?.code).toBe("INVALID_MESSAGE");
 
     const missing = await worker.fetch(`${API_BASE}/rooms/${roomId}/join`, {
       method: "POST",
@@ -190,7 +194,7 @@ describe("room passwords", () => {
       body: JSON.stringify({ password: "whatever" }),
     });
     expect(ghost.status).toBe(404);
-    expect(((await ghost.json()).error as Json).code).toBe("ROOM_NOT_FOUND");
+    expect(((await json(ghost)) as { error?: Json }).error?.code).toBe("ROOM_NOT_FOUND");
   });
 
   it("rejects malformed password payloads", async () => {
