@@ -2,29 +2,80 @@
 
 ## Objective
 
-Build Jupiter incrementally as a **client-to-client P2P system**.
+Build Jupiter incrementally as a **peer-owned, web-first P2P communication system**.
 
-The protocol must remain platform-agnostic.
-
-The initial test order is:
-
-```text
-Desktop ↔ Desktop / Laptop
-        ↓
-Desktop ↔ Android
-        ↓
-Audio
-        ↓
-Video
-```
-
-This test order does not define the architecture.
-
-The architecture is always:
+The media architecture is defined in
+[`docs/p2p-hybrid-architecture.md`](docs/p2p-hybrid-architecture.md):
 
 ```text
-Client A  <────── P2P ──────>  Client B
+VOICE
+→ direct P2P mesh
+→ latency-sensitive
+→ preserved before screen quality
+
+SCREEN SHARE
+→ direct P2P while practical
+→ shallow peer-relay overlay when useful
+→ bandwidth-sensitive
+→ adaptive quality
 ```
+
+The control plane coordinates discovery, negotiation, and topology. It does not
+carry normal media.
+
+---
+
+# Architecture Contract
+
+Every milestone must preserve these rules:
+
+1. **Peers are generic.** Platform, media capability, and temporary topology
+   assignment are separate concepts.
+2. **Voice is a direct P2P mesh.** Jupiter does not introduce an SFU for normal
+   voice transport.
+3. **Screen sharing starts direct.** A source sends directly to each viewer
+   while its upload and connection quality are sufficient.
+4. **Screen sharing may use peer relays.** Capable peers can redistribute a
+   screen track through a shallow overlay of approximately one or two relay
+   hops.
+5. **TURN and peer relay are different.** TURN is a connectivity fallback for
+   one WebRTC path; a peer relay is an application-selected participant in the
+   screen-distribution topology.
+6. **There is no artificial participant limit.** Rooms with three to five peers
+   are the optimized target. Larger rooms remain supported as best effort.
+7. **Quality follows measured conditions.** Bandwidth, topology, device
+   performance, and network stability determine quality—not room size alone.
+8. **WebRTC remains the transport foundation.** Build policy on top of WebRTC
+   instead of replacing its NAT traversal, congestion control, encryption,
+   recovery, jitter handling, or codec negotiation.
+9. **One major source of complexity per milestone.** A milestone starts only
+   after the preceding gate is stable.
+
+Resource protections such as rate limits, message-size limits, and bounded
+control-plane work remain required. They must not become a product-level
+participant cap.
+
+---
+
+# Architecture Migration Gate — Before M2
+
+M0 and M1 were initially validated under the former five-peer room rule. The
+new architecture retires that rule.
+
+Before M2 begins:
+
+- remove the fixed participant cap from room state, schemas, API responses,
+  client copy, and tests;
+- do not reject a sixth peer solely because five peers are already present;
+- remove `maximumParticipants = 5` and equivalent constants;
+- retain rate limits, message-size limits, room expiration, and dead-peer
+  cleanup;
+- keep the M0 signaling suite and M1 two-browser DataChannel regression green.
+
+## Definition of done
+
+The control plane admits peers without a product-level room-size ceiling, and
+all existing two-peer signaling/DataChannel behavior remains stable.
 
 ---
 
@@ -32,129 +83,107 @@ Client A  <────── P2P ──────>  Client B
 
 ## Objective
 
-Allow two generic clients to discover each other through a room.
+Allow generic peers to discover each other through an ephemeral room.
 
 ## Scope
 
-- Cloudflare Worker
-- Hono
-- Durable Objects
-- WebSocket
-- Create room
-- Join room
-- Generate `roomId`
-- Assign ephemeral `peerId`
-- Track connected peers
-- Peer joined/left events
-- Route signaling messages
-- Room capacity enforcement
+- Cloudflare Workers, Hono, and Durable Objects
+- Hibernatable WebSockets
+- Room creation and join
+- Random, shareable `roomId`
+- Ephemeral `peerId`
+- Peer presence and join/leave events
+- Validated SDP, ICE, and control-message routing
+- Room expiration and dead-peer cleanup
+- Stable machine-readable errors
 
 ## Does not include
 
 - `RTCPeerConnection`
 - DataChannel
-- STUN
-- TURN
-- Audio
-- Video
-- Accounts
-- Persistent database
-
-## Validation target
-
-```text
-Client A
-   │
-   │ WebSocket
-   ▼
-Cloudflare
-   ▲
-   │ WebSocket
-   │
-Client B
-```
-
-Both clients must:
-
-1. Join the same room
-2. Receive distinct peer IDs
-3. Detect each other
-4. Exchange signaling messages through the server
-5. Handle clean disconnects
-
-## Definition of done
-
-Two generic clients can enter the same room and exchange validated signaling payloads.
-
----
-
-# M1 — WebRTC P2P DataChannel
-
-## Objective
-
-Establish a direct WebRTC connection between two clients.
-
-## Scope
-
-- `RTCPeerConnection`
-- SDP offer
-- SDP answer
-- ICE candidate exchange
-- WebRTC DataChannel
-- Connection-state handling
-- Bidirectional data messages
-
-## Primary test
-
-First test:
-
-```text
-Desktop A  ═══ WebRTC DataChannel ═══  Desktop B
-```
-
-or:
-
-```text
-Desktop  ═══ WebRTC DataChannel ═══  Laptop
-```
+- STUN or TURN configuration
+- Audio or screen media
+- Topology selection
+- Accounts or persistent user data
+- A participant-count ceiling
 
 ## Validation
 
 ```text
-Client A                         Client B
-   │                                │
-   │──── signaling via Worker ──────│
-   │                                │
-   │══════ WebRTC DataChannel ══════│
-   │                                │
-   │──────── "ping" ───────────────>│
-   │<──────── "pong" ───────────────│
+Peer A ── WebSocket ──┐
+                      ├── Cloudflare control plane
+Peer B ── WebSocket ──┘
+```
+
+Every peer must:
+
+1. receive a distinct ephemeral identity;
+2. observe current membership and join/leave events;
+3. exchange only validated, explicitly typed signaling payloads;
+4. disconnect without leaving corrupted room state.
+
+## Definition of done
+
+Generic peers can enter the same room and exchange validated signaling
+payloads. The Worker and Durable Object route metadata only.
+
+---
+
+# M1 — Two-Peer WebRTC DataChannel
+
+## Objective
+
+Establish a direct WebRTC connection between two browser peers before adding
+media.
+
+## Scope
+
+- `RTCPeerConnection`
+- SDP offer and answer
+- ICE candidate exchange
+- WebRTC DataChannel
+- Connection-state handling
+- Bidirectional data messages
+- Clean disconnect detection
+
+## Validation
+
+```text
+Peer A                         Peer B
+   │                              │
+   │──── signaling via Worker ────│
+   │                              │
+   │══════ WebRTC DataChannel ════│
+   │                              │
+   │────────── ping ─────────────>│
+   │<───────── pong ──────────────│
 ```
 
 ## Definition of done
 
-- DataChannel reaches `open`
-- `ping`/`pong` works bidirectionally
-- Messages do not pass through the Worker after P2P is established
-- Disconnect state is detected correctly
+- DataChannel reaches `open` in two independent browser contexts.
+- `ping` and `pong` work bidirectionally.
+- DataChannel messages do not pass through the Worker.
+- Disconnect state is detected correctly.
 
 ---
 
-# M2 — Cross-Network Connectivity
+# M2 — Direct Cross-Network Connectivity
 
 ## Objective
 
-Make the P2P connection work outside a single LAN.
+Make the existing two-peer DataChannel work across real networks when a direct
+candidate pair is possible.
 
 ## Scope
 
 - ICE gathering
 - STUN
 - Public candidate discovery
-- Candidate pair selection
+- Candidate-pair selection
 - Connection timeout
-- Retry behavior
-- Basic diagnostics
+- ICE restart and bounded retry behavior
+- Basic connection diagnostics
 
 ## Test matrix
 
@@ -174,453 +203,609 @@ selected candidate type
 RTT
 ```
 
+Do not log complete ICE candidates or IP addresses.
+
 ## Definition of done
 
-Two clients on different networks can establish a WebRTC DataChannel when direct connectivity is possible.
+Two browser peers on different networks establish a DataChannel through a
+direct WebRTC candidate pair when their networks permit it.
 
 ---
 
-# M3 — TURN Fallback
+# M3 — TURN Connectivity Fallback
 
 ## Objective
 
-Handle cases where direct P2P cannot be established.
+Connect two peers when a direct candidate pair cannot be established.
 
 ## Scope
 
-- TURN credentials/configuration
+- TURN credentials and configuration
 - Relay candidates
-- Detect direct vs relay path
-- Relay fallback
-- Failure states
-- Reconnect/retry policy
+- Direct-versus-TURN path detection
+- TURN fallback
+- ICE restart and reconnect policy
+- Predictable failure states
 
-## Suggested states
+## Required states
 
 ```text
 connecting
 connected-direct
-connected-relay
+connected-turn
 reconnecting
 disconnected
 failed
 ```
 
+`connected-turn` describes infrastructure-assisted connectivity. It must not be
+confused with a peer-relay screen topology.
+
 ## Definition of done
 
 Jupiter:
 
-1. Prefers direct P2P
-2. Uses TURN only when required
-3. Reports whether the active path is direct or relayed
-4. Fails predictably when no candidate pair succeeds
+1. prefers direct P2P;
+2. uses TURN only when required;
+3. reports whether the active WebRTC path is direct or TURN-relayed;
+4. fails predictably when no candidate pair succeeds.
 
 ---
 
-# M4 — Android Client Connectivity
+# M4 — Web-First Cross-Device Validation
 
 ## Objective
 
-Prove that the protocol is truly client-to-client and not desktop-specific.
+Prove that one platform-agnostic web protocol works across desktop, mobile, and
+tablet browsers.
 
 ## Scope
 
-- Android signaling client
-- Android WebRTC peer
-- DataChannel support
-- Same signaling protocol
-- Same room model
-- Same peer semantics
-
-## Test
-
-```text
-Desktop  ═══ WebRTC DataChannel ═══  Android
-```
-
-## Important rule
-
-Do not create a separate signaling protocol for Android.
-
-Platform-specific implementation is allowed.
-
-Protocol-specific behavior is not.
-
-## Definition of done
-
-Desktop and Android can establish the same P2P DataChannel session using the same server protocol.
-
----
-
-# M5 — Audio
-
-## Objective
-
-Add realtime audio between two clients.
-
-## Scope
-
-- Audio capture
-- WebRTC audio track
-- Audio receive path
-- Playback
-- Mute/unmute
-- Audio state
-- Basic quality metrics
-
-## Initial codec
-
-Prefer:
-
-```text
-Opus
-```
+- Responsive browser client
+- Mobile-browser signaling and DataChannel behavior
+- Background/foreground lifecycle handling
+- Permission and autoplay handling
+- Same room, identity, signaling, and peer semantics on every device
 
 ## Test order
 
-1. Desktop → Desktop
-2. Desktop → Android
-3. Bidirectional audio if desired
+1. Desktop browser ↔ desktop/laptop browser
+2. Desktop browser ↔ Android browser
+3. Desktop browser ↔ tablet browser
+4. Mobile browser ↔ mobile browser where supported
 
-## Metrics
+## Important rule
 
-- packet loss
-- jitter
-- RTT
-- audio level
-- interruptions
+Do not introduce signaling roles such as `desktop`, `android`, `host`, or
+`viewer`. Platform-specific UI and browser workarounds are allowed; protocol
+roles based on platform are not.
 
 ## Definition of done
 
-One client can send stable realtime audio to another over the existing P2P session.
+Desktop and mobile/tablet browsers establish the same DataChannel session with
+the same server protocol and peer semantics.
 
 ---
 
-# M6 — Video Pipeline
+# M5 — Two-Peer Voice
 
 ## Objective
 
-Add realtime video without yet optimizing for the final target.
+Add low-latency bidirectional voice between two peers over the existing WebRTC
+session.
 
 ## Scope
 
-- Screen/window capture
-- Video track
-- Encoder
-- Decoder
-- Renderer
-- Resolution control
-- FPS control
-- Video stats
+- Microphone capture
+- WebRTC audio tracks
+- Receive and playback path
+- Mute and unmute
+- Permission and device-error states
+- Audio-level and transport metrics
 
-## Initial target
+## Codec baseline
 
-Start with:
+Prefer Opus, initially around `32–64 Kbps`, while allowing WebRTC negotiation to
+select the supported profile.
+
+## Metrics
+
+- RTT
+- packet loss
+- jitter
+- audio level
+- interruption count or duration
+
+## Definition of done
+
+Two peers hold a stable bidirectional voice conversation over the established
+WebRTC path, including direct and TURN-fallback test cases.
+
+---
+
+# M6 — Direct Screen-Sharing Pipeline
+
+## Objective
+
+Prove the complete screen-capture and display pipeline with one source and one
+receiver.
+
+## Scope
+
+- `getDisplayMedia()`
+- Screen/window `MediaStreamTrack`
+- WebRTC sender and receiver
+- Remote `<video>` rendering
+- Start and stop lifecycle
+- Permission-denied and track-ended states
+- Initial resolution, FPS, and bitrate controls
+
+## Initial profile
+
+Start with a conservative pipeline target:
 
 ```text
 1280 × 720
 30 FPS
+approximately 1–2 Mbps
 ```
 
-The goal is pipeline correctness, not peak performance.
+This is a starting point, not a fixed quality promise.
 
-## Pipeline
+## Definition of done
+
+One browser peer continuously displays another peer's shared screen through a
+direct WebRTC media path, and both peers handle start/stop and failure states
+cleanly.
+
+---
+
+# M7 — Receiver Capabilities and WebRTC Telemetry
+
+## Objective
+
+Collect the inputs needed for quality adaptation and future relay selection
+without assigning media behavior by platform label.
+
+## Scope
+
+- Receiver viewport and device-pixel ratio
+- Supported codec capabilities
+- Data-saver or explicit quality preference
+- `RTCPeerConnection.getStats()` sampling
+- Normalized per-peer telemetry
+- Lightweight diagnostics UI
+
+## Required telemetry
 
 ```text
-Capture
-   ↓
-Encode
-   ↓
-WebRTC
-   ↓
-Decode
-   ↓
-Render
+RTT
+packet loss
+jitter
+available outgoing bitrate
+actual bitrate
+frames encoded and decoded
+frames dropped
+decode performance
+connection state
 ```
 
-## Test order
-
-1. Desktop → Desktop
-2. Desktop → Android
+A `deviceType` hint may be supporting metadata. It must never be the sole input
+for quality or topology decisions.
 
 ## Definition of done
 
-A receiving client can continuously display the sender's shared screen/video.
+A sender receives negotiated receiver capabilities and obtains stable,
+time-stamped WebRTC telemetry without logging SDP, complete ICE candidates, or
+IP addresses.
 
 ---
 
-# M7 — 720p60
+# M8 — Adaptive Screen Quality
 
 ## Objective
 
-Reach the intended MVP quality target.
+Adapt screen-share quality to measured network and receiver conditions.
 
-## Target
+## Quality policy
+
+1. Change bitrate most frequently.
+2. Lower resolution only after sustained degradation.
+3. Lower FPS only when bitrate and resolution changes are insufficient.
+4. Recover bitrate slowly.
+5. Raise resolution only after sustained improvement.
+
+## Starting ladder
+
+| Condition | Resolution | FPS | Approximate bitrate |
+|---|---:|---:|---:|
+| Excellent | 1080p | 30 | 3–5 Mbps |
+| Good | 1080p | 30 | 2–3 Mbps |
+| Medium | 720p | 30 | 1–2 Mbps |
+| Poor | 720p | 24–30 | 700 Kbps–1 Mbps |
+| Very poor | 480p/540p | 24 | 400–700 Kbps |
+
+These profiles are initial policy points, not service guarantees.
+
+## Scope
+
+- `RTCRtpSender.setParameters()` where supported
+- Bitrate controller
+- Resolution/FPS profile changes
+- Hysteresis and minimum dwell times
+- Receiver-aware initial profile
+- Quality-state diagnostics
+
+## Definition of done
+
+Under controlled degradation and recovery, bitrate responds quickly while
+resolution changes less frequently and does not oscillate between profiles.
+The receiver remains playable throughout supported transitions.
+
+---
+
+# M9 — Voice Priority Under Concurrent Screen Share
+
+## Objective
+
+Preserve conversation quality when voice and screen sharing compete for
+bandwidth.
+
+## Required priority
 
 ```text
-1280 × 720
-60 FPS
+1. Voice
+2. Signaling and topology control
+3. Screen-share bitrate
+4. Screen-share resolution
+5. Screen-share FPS
 ```
 
 ## Scope
 
-- Hardware encoding when available
-- Hardware decoding when available
-- Frame pacing
-- Bitrate tuning
-- Congestion control
-- Packet-loss behavior
-- Dropped-frame tracking
-- Codec negotiation
-- Latency measurements
-
-## Important metrics
-
-- FPS sent
-- FPS received
-- bitrate
-- RTT
-- jitter
-- packet loss
-- frames dropped
-- encode time
-- decode time
-- actual resolution
+- Concurrent voice and screen tracks
+- Shared congestion-state observation
+- Screen-quality backoff triggered before voice becomes unusable
+- Media continuity through quality changes
+- User-visible degraded-connection state
 
 ## Definition of done
 
-Under suitable network conditions, a two-client session sustains approximately 720p60 without severe instability.
+During repeatable bandwidth restriction and packet-loss tests, voice remains
+intelligible and connected while the screen controller reduces bitrate,
+resolution, and FPS in the required order.
 
 ---
 
-# M8 — A/V Synchronization
+# M10 — Multi-Peer Connection Foundation
 
 ## Objective
 
-Make combined audio/video suitable for watching content.
+Extend room and client state from two peers to a dynamic set of peers without
+introducing a participant cap.
 
 ## Scope
 
-- Audio/video timestamps
-- Synchronization
-- Drift detection
-- Drift correction
-- Buffer management
-- Resynchronization
-- Playback continuity
+- One peer connection per remote peer where required
+- Join during an active session
+- Leave during an active session
+- Per-peer lifecycle and stats
+- Renegotiation without disturbing unrelated peers
+- Control-plane membership without `maxPeers`
 
-## Definition of done
-
-Audio and video remain perceptually synchronized throughout a long session.
-
----
-
-# M9 — Generic Peer Capabilities
-
-## Objective
-
-Avoid hardcoding media behavior into platform identity.
-
-## Scope
-
-Introduce an optional peer capability model.
-
-Example:
-
-```ts
-type PeerCapabilities = {
-  canSendData: boolean
-  canReceiveData: boolean
-  canSendAudio: boolean
-  canReceiveAudio: boolean
-  canSendVideo: boolean
-  canReceiveVideo: boolean
-}
-```
-
-## Important rule
-
-Do not infer capability exclusively from platform.
-
-Examples:
+## Validation targets
 
 ```text
-Desktop receive-only
-Android receive-only
-Desktop send + receive
-Android send + receive
+2 peers   → two-peer regressions remain green
+3–5 peers → optimized and repeatedly tested
+6+ peers  → admitted and supported as best effort
 ```
 
-should all remain possible.
+The sixth peer must not be rejected because of room size. Quality is determined
+by measured resources and topology.
 
 ## Definition of done
 
-Media behavior is negotiated based on capabilities rather than platform assumptions.
+Peers can join and leave a live room without corrupting existing connections,
+and the control plane has no fixed participant-count rule.
 
 ---
 
-# M10 — Up to 5 Peers
+# M11 — Direct P2P Voice Mesh
 
 ## Objective
 
-Expand from two peers to a small private room.
+Extend voice from one pair to a direct mesh among room participants.
+
+## Architecture
+
+For `N` participants, each peer can maintain up to `N - 1` direct voice
+connections.
 
 ## Scope
 
-- Maximum 5 peers
-- Multiple peer connections
-- Join during active session
-- Leave during active session
-- Per-peer connection state
-- Per-peer stats
-- Capacity enforcement
+- Audio track negotiation with every remote peer
+- Independent mute/playback state per peer
+- Per-peer audio metrics
+- Join/leave handling during conversation
+- Best-effort behavior beyond the optimized room size
+
+## Definition of done
+
+Three to five peers sustain a stable direct voice mesh with observable per-peer
+quality. Six or more peers are admitted and operate best effort without an SFU
+or hard room-size rejection.
+
+---
+
+# M12 — Direct Multi-Peer Screen Distribution
+
+## Objective
+
+Use direct P2P fan-out as the default screen topology while the source has
+sufficient upload capacity.
 
 ## Architecture
 
 ```text
-             Peer A
-          /    |    \
-         /     |     \
-     Peer B  Peer C  Peer D
-                  \
-                  Peer E
+        Viewer B
+            ↑
+Viewer C ← Source A → Viewer D
+            ↓
+        Viewer E
 ```
-
-## Does not include
-
-- SFU
-- large-scale broadcasting
-- peer-assisted distribution
-- server-side transcoding
-
-## Definition of done
-
-Up to 5 peers can remain connected without breaking room state or signaling.
-
----
-
-# M11 — Hardening
-
-## Objective
-
-Turn the prototype into a reliable MVP.
 
 ## Scope
 
-- Reconnect
-- Timeouts
-- Dead-peer cleanup
-- Room expiration
-- Rate limiting
-- Message-size limits
-- Structured logs
-- Graceful shutdown
-- Error handling
-- Long-session testing
-- Resource cleanup
+- One direct outgoing screen track per viewer
+- Source upload and outgoing-stream accounting
+- Per-viewer receive health
+- Late join and leave handling
+- Source-constrained state detection
+- Direct topology instructions through signaling
 
 ## Definition of done
 
-Sessions can be repeatedly created, used, disconnected, and recreated without manual cleanup or corrupted room state.
+A source shares its screen directly with multiple viewers, and telemetry can
+distinguish a healthy direct fan-out from a source-constrained one.
+
+---
+
+# Small-Room MVP Gate
+
+Jupiter reaches its small-room MVP after M12 when:
+
+1. room creation, discovery, and signaling are stable;
+2. direct connectivity is preferred and TURN works as fallback;
+3. the web client works across desktop and mobile/tablet browsers;
+4. voice uses direct P2P connections;
+5. screen sharing uses direct P2P distribution;
+6. screen quality adapts while preserving voice;
+7. rooms with three to five peers are optimized;
+8. larger rooms are admitted as best effort without an artificial cap.
+
+The peer-relay milestones below extend screen distribution beyond the direct
+source-upload envelope. They do not replace the direct small-room topology.
+
+---
+
+# M13 — Relay Capability Model and Selection
+
+## Objective
+
+Select useful screen-relay candidates from measured capabilities and current
+network health.
+
+## Inputs
+
+```text
+available upload
+current outgoing bitrate
+packet loss
+RTT
+jitter
+connection stability
+decoder capability
+relay load
+optional device hint
+```
+
+## Scope
+
+- Capability and telemetry summaries
+- Deterministic relay scoring policy
+- Relay load accounting
+- Leaf, candidate, selected-relay, and unavailable states
+- Topology plan generation
+- Signaling messages for topology instructions and relay assignments
+
+A mobile or desktop label must not determine the result by itself.
+
+## Validation
+
+Use recorded and synthetic telemetry fixtures to prove that stable,
+high-upload, low-loss peers outrank constrained or unstable peers, and that
+relay load is distributed rather than concentrated without reason.
+
+## Definition of done
+
+The control plane can issue validated relay assignments from a reproducible
+policy without receiving, inspecting, or forwarding media.
+
+---
+
+# M14 — Shallow Peer-Relay Screen Overlay
+
+## Objective
+
+Redistribute screen media through selected peers when direct source fan-out is
+constrained.
+
+## Topology rule
+
+Prefer approximately one or two relay hops:
+
+```text
+              Source
+           /    |    \
+       Relay A  B  Relay C
+        /  \         /  \
+       D    E       F    G
+```
+
+Arbitrary relay chains are outside scope.
+
+## Scope
+
+- Direct-to-overlay transition
+- Upstream and downstream screen-track lifecycle
+- Relay fan-out limits based on measured upload and load
+- Duplicate-path avoidance
+- Loop prevention
+- End-to-end topology diagnostics
+- Return to direct delivery when appropriate
+
+## Definition of done
+
+A source serves a multi-peer room through a one- or two-hop peer overlay,
+reducing source upload while every active viewer receives the screen. No media
+passes through the signaling server.
+
+---
+
+# M15 — Self-Healing Screen Topology
+
+## Objective
+
+Recover automatically when a source path or relay peer becomes unavailable or
+unstable.
+
+## Scope
+
+- Relay health detection
+- Upstream-loss events
+- Topology recalculation
+- Replacement relay selection
+- Downstream reconnection
+- Bounded retry and backoff
+- Stale-assignment cleanup
+- Return from overlay to direct mode when conditions improve
+
+Temporary freezing during reorganization is acceptable. Silent permanent loss
+of the stream is not.
+
+## Definition of done
+
+When a selected relay disconnects, affected viewers receive a replacement
+upstream assignment and resume playback without manual room re-entry. Unrelated
+voice paths remain connected.
+
+---
+
+# M16 — Best-Effort Hardening and Diagnostics
+
+## Objective
+
+Turn the hybrid prototype into a reliable, observable best-effort product.
+
+## Scope
+
+- Reconnect and ICE-restart hardening
+- Dead-peer and stale-topology cleanup
+- Room expiration
+- Rate and message-size limits
+- Structured, privacy-preserving logs
+- Long-session and churn testing
+- Resource cleanup
+- Quality and topology diagnostics
+- Honest user-facing degradation states
+
+## User-facing state
+
+Prefer measured condition over room-size warnings:
+
+```text
+Connection quality degraded
+This room is peer-to-peer.
+Performance depends on participant connections.
+```
+
+Optional advanced diagnostics may expose:
+
+```text
+Connection: P2P direct or TURN
+RTT / jitter / packet loss
+Screen bitrate and resolution
+Topology: direct or relay via peer
+```
+
+## Definition of done
+
+Sessions survive repeated creation, churn, direct/overlay transitions, relay
+failure, reconnection, and teardown without manual cleanup or corrupted room
+state. Diagnostics describe actual connection quality and topology without
+exposing private network details.
 
 ---
 
 # Required Order
 
 ```text
+Architecture migration gate
+ ↓
 M0  Signaling
  ↓
-M1  P2P DataChannel
+M1  Two-peer DataChannel
  ↓
-M2  Cross-network connectivity
+M2  Direct cross-network connectivity
  ↓
 M3  TURN fallback
  ↓
-M4  Android connectivity
+M4  Web-first cross-device validation
  ↓
-M5  Audio
+M5  Two-peer voice
  ↓
-M6  Video pipeline
+M6  Direct screen-sharing pipeline
  ↓
-M7  720p60
+M7  Receiver capabilities + telemetry
  ↓
-M8  A/V synchronization
+M8  Adaptive screen quality
  ↓
-M9  Peer capabilities
+M9  Voice priority under screen load
  ↓
-M10 Up to 5 peers
+M10 Multi-peer connection foundation
  ↓
-M11 Hardening
+M11 Direct voice mesh
+ ↓
+M12 Direct multi-peer screen distribution
+ ↓
+Small-room MVP gate
+ ↓
+M13 Relay selection
+ ↓
+M14 Shallow peer-relay overlay
+ ↓
+M15 Self-healing topology
+ ↓
+M16 Best-effort hardening
 ```
 
-Do not skip directly to video.
-
-Do not add multiple major sources of complexity in the same milestone.
+Do not skip directly to media, multi-peer rooms, adaptation, or peer relay.
+Each gate must remain stable before the next major source of complexity begins.
 
 ---
 
-# First Real Test
+# Architecture-Complete Target
 
-The first important end-to-end test is:
+Jupiter implements the hybrid architecture when:
 
-```text
-Desktop
-   │
-   │ signaling via Cloudflare
-   │
-Laptop
-   │
-   ▼
-
-Desktop ═══ WebRTC DataChannel ═══ Laptop
-
-ping  ───────────────────────────>
-      <────────────────────── pong
-```
-
-Once this works reliably across different networks:
-
-```text
-Desktop ═══ WebRTC DataChannel ═══ Android
-```
-
-must work using the same protocol.
-
----
-
-# MVP Definition
-
-Jupiter reaches MVP when:
-
-1. A client creates a room.
-2. Another client joins using a link or code.
-3. Both clients discover each other.
-4. WebRTC P2P is established.
-5. Direct connectivity is preferred.
-6. TURN works as fallback.
-7. Desktop and Android use the same protocol.
-8. Audio works.
-9. Video works.
-10. The system reaches approximately 720p60 under suitable conditions.
-11. Audio and video remain synchronized.
-12. Up to 5 peers can participate without an SFU.
-
----
-
-# Scope Rule
-
-The architecture is:
-
-```text
-Client ↔ Client
-```
-
-Never:
-
-```text
-Desktop-only sender ↔ Android-only receiver
-```
-
-Desktop ↔ Android is a required platform combination.
-
-It is not the definition of Jupiter.
+1. voice remains a direct P2P mesh;
+2. screen sharing defaults to direct distribution;
+3. constrained sources can transition to a shallow peer-relay overlay;
+4. relay candidates are selected from capabilities and live telemetry;
+5. the topology self-heals after relay loss;
+6. bitrate changes before resolution, with hysteresis during recovery;
+7. voice remains prioritized under congestion;
+8. TURN remains a connectivity fallback rather than the normal media path;
+9. no artificial participant limit or platform-defined network role exists;
+10. larger rooms are represented honestly as best-effort P2P communication.
